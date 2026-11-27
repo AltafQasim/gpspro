@@ -280,7 +280,7 @@ export default function TrackRecorderScreen() {
 
   // Elapsed recording timer
   useEffect(() => {
-    let timer: NodeJS.Timeout | null = null;
+    let timer: ReturnType<typeof setInterval> | null = null;
     if (isRecording && !isPaused) {
       timer = setInterval(() => {
         setRecordingSeconds((s) => s + 1);

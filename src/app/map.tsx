@@ -793,7 +793,7 @@ export default function MarineMapScreen() {
           pointerEvents="box-none">
 
           {/* Dynamic Slippy Map Tiles Layer (Instant loading transition=0, zero bounce) */}
-          <View style={StyleSheet.absoluteFillObject} pointerEvents="none">
+          <View style={StyleSheet.absoluteFill} pointerEvents="none">
             {tiles.map((tile) => (
               <Image
                 key={tile.key}
@@ -831,7 +831,7 @@ export default function MarineMapScreen() {
 
           {/* ONLY ACTIVE WAYPOINT NAVIGATION ROUTE LINE (Vessel to Target) */}
           {targetRouteLine && targetWpPlotted && (
-            <View style={StyleSheet.absoluteFillObject} pointerEvents="none">
+            <View style={StyleSheet.absoluteFill} pointerEvents="none">
               {/* Outer Glow Route Line */}
               <View
                 style={[

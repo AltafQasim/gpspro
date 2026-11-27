@@ -31,7 +31,7 @@ import {
 } from '@/services/waypointStore';
 import { useRouter } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
-import { useEffect, useRef, useState } from 'react';
+import { ComponentRef, useEffect, useRef, useState } from 'react';
 import {
   Alert,
   Keyboard,
@@ -113,7 +113,7 @@ export default function WaypointsScreen() {
   // Track focused field & modal scroll ref for auto-positioning above keypad
   const [focusedField, setFocusedField] = useState<'name' | 'latDeg' | 'latMin' | 'lonDeg' | 'lonMin' | null>(null);
   const [isKeyboardOpen, setIsKeyboardOpen] = useState<boolean>(false);
-  const modalScrollRef = useRef<ScrollView>(null);
+  const modalScrollRef = useRef<ComponentRef<typeof ScrollView>>(null);
 
   // Monitor keyboard visibility so extra space below icons only appears when keypad is active
   useEffect(() => {
@@ -1963,7 +1963,7 @@ const styles = StyleSheet.create({
     justifyContent: 'flex-end',
   },
   modalBackdropTapArea: {
-    ...StyleSheet.absoluteFillObject,
+    ...StyleSheet.absoluteFill,
   },
   modalKeyboardAvoid: {
     width: '100%',
