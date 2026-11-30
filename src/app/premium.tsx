@@ -1,7 +1,12 @@
 import { PremiumUpgradeModal } from '@/components/marine/PremiumUpgradeModal';
 import { BackButton } from '@/components/ui/back-button';
+import { AuthStore } from '@/services/authStore';
 import { SettingsStore } from '@/services/settingsStore';
-import { SubscriptionStore, SubscriptionState } from '@/services/subscriptionStore';
+import {
+  SubscriptionPlanInfo,
+  SubscriptionState,
+  SubscriptionStore,
+} from '@/services/subscriptionStore';
 import { useRouter } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import React, { useEffect, useState } from 'react';
@@ -21,23 +26,33 @@ export default function PremiumScreen() {
 
   const [nightMode, setNightMode] = useState<boolean>(SettingsStore.isNightMode());
   const [subState, setSubState] = useState<SubscriptionState>(() => SubscriptionStore.getState());
+  const [plans, setPlans] = useState<SubscriptionPlanInfo[]>(() => SubscriptionStore.getPlans());
   const [modalVisible, setModalVisible] = useState<boolean>(false);
+  const [userId, setUserId] = useState<string>(() => AuthStore.getUserId() || 'Not Signed In');
 
   useEffect(() => {
+    void SubscriptionStore.fetchPlans();
+
     const unsub = SettingsStore.subscribe(() => {
       setNightMode(SettingsStore.isNightMode());
+    });
+    const unsubAuth = AuthStore.subscribe((auth) => {
+      setUserId(auth.userId || 'Not Signed In');
     });
     const unsubSub = SubscriptionStore.subscribe((state) => {
       setSubState(state);
     });
+    const unsubPlans = SubscriptionStore.subscribePlans((nextPlans) => {
+      setPlans(nextPlans);
+    });
     return () => {
       unsub();
+      unsubAuth();
       unsubSub();
+      unsubPlans();
     };
   }, []);
 
-  // State
-  const [userId] = useState<string>('LhNpbFD3LHTEPRKoNKINhilgcZB2');
   const todayDate = new Date().toISOString().split('T')[0];
   const activePlanExpiry = subState.activePlanExpiry || 'N/A';
   const daysRemaining = subState.isSubscribed
@@ -45,19 +60,23 @@ export default function PremiumScreen() {
     : SubscriptionStore.getTrialDaysRemaining();
 
   const handleCopyUserId = () => {
-    Alert.alert('Copied to Clipboard 📋', `User ID: ${userId}`);
+    Alert.alert('User ID 📋', `User ID: ${userId}`);
   };
 
-  const handleSyncPlan = () => {
+  const handleSyncPlan = async () => {
+    const [latest] = await Promise.all([
+      SubscriptionStore.syncFromServer(),
+      SubscriptionStore.fetchPlans(),
+    ]);
     Alert.alert(
       'Plan Synchronized 🔄',
       `Current Status: ${
-        subState.isSubscribed
+        latest.isSubscribed
           ? 'Active Pro Plan'
-          : subState.trialActive
+          : latest.trialActive
           ? 'Free Trial Active'
           : 'Trial Expired'
-      }\nValid Till: ${activePlanExpiry}`
+      }\nValid Till: ${latest.activePlanExpiry || 'N/A'}`
     );
   };
 
@@ -162,77 +181,56 @@ export default function PremiumScreen() {
           </TouchableOpacity>
         </View>
 
-        {/* PRICING PLANS CARDS SECTION */}
+        {/* PRICING PLANS CARDS SECTION (Loaded from Supabase subscription_plans) */}
+        {plans.length === 0 ? (
+          <View style={styles.planCardMonthly}>
+            <Text style={styles.planTitle}>Plans Loading / Offline</Text>
+            <Text style={styles.planDisclaimer}>
+              Tap &quot;Sync Plan&quot; above when connected to the internet to load subscription plans.
+            </Text>
+          </View>
+        ) : (
+          plans.map((p) => {
+            const isYearly = p.id === 'yearly';
+            const isMonthly = p.id === 'monthly';
+            const cardStyle = isMonthly
+              ? styles.planCardStarter
+              : isYearly
+              ? styles.planCardYearly
+              : styles.planCardMonthly;
+            return (
+              <View key={p.id} style={cardStyle}>
+                <Text style={styles.planBadgeSub}>{p.subtitle}</Text>
+                <Text style={styles.planDuration}>
+                  {p.durationDays ? `${p.durationDays} Days Access` : 'Lifetime Access'}
+                </Text>
+                <Text style={styles.planTitle}>{p.title}</Text>
 
-        {/* CARD 1: Fisherman Starter Plan (Warm Cream/Ivory Card) */}
-        <View style={styles.planCardStarter}>
-          <Text style={styles.planBadgeSub}>Manual Recharge • Non Auto-renew</Text>
-          <Text style={styles.planDuration}>30 Day Access</Text>
-          <Text style={styles.planTitle}>⚡ Fisherman Starter Plan</Text>
+                <View style={styles.pricingRow}>
+                  <View style={styles.priceWrap}>
+                    <Text style={[styles.priceMain, isYearly && { color: '#1565C0' }]}>
+                      ₹{p.priceInr}
+                    </Text>
+                    {isYearly && (
+                      <View style={styles.tagBestValue}>
+                        <Text style={styles.tagBestValueText}>BEST VALUE</Text>
+                      </View>
+                    )}
+                  </View>
 
-          <View style={styles.pricingRow}>
-            <View style={styles.priceWrap}>
-              <Text style={styles.priceMain}>₹100</Text>
-              <Text style={styles.priceStrike}>₹280</Text>
-              <View style={styles.tagFisherman}>
-                <Text style={styles.tagFishermanText}>FISHERMAN PLAN</Text>
+                  <TouchableOpacity
+                    activeOpacity={0.85}
+                    onPress={handleOpenUpgradeModal}
+                    style={isMonthly ? styles.rechargeBtn : styles.subscribeBtn}>
+                    <Text style={isMonthly ? styles.rechargeBtnText : styles.subscribeBtnText}>
+                      {isMonthly ? 'Recharge' : 'Subscribe'}
+                    </Text>
+                  </TouchableOpacity>
+                </View>
               </View>
-            </View>
-
-            <TouchableOpacity
-              activeOpacity={0.85}
-              onPress={handleOpenUpgradeModal}
-              style={styles.rechargeBtn}>
-              <Text style={styles.rechargeBtnText}>Recharge</Text>
-            </TouchableOpacity>
-          </View>
-        </View>
-
-        {/* CARD 2: Yearly Plan (Soft Lilac/Lavender Card) */}
-        <View style={styles.planCardYearly}>
-          <Text style={styles.planBadgeSub}>Billed yearly • Auto-renewable</Text>
-          <Text style={styles.planDisclaimer}>Cancel anytime from Google Play</Text>
-          <Text style={styles.planTitle}>Yearly Plan</Text>
-
-          <View style={styles.pricingRow}>
-            <View style={styles.priceWrap}>
-              <Text style={[styles.priceMain, { color: '#1565C0' }]}>₹950</Text>
-              <Text style={styles.priceStrike}>₹1400</Text>
-              <Text style={styles.priceStrike}>₹2400</Text>
-              <View style={styles.tagBestValue}>
-                <Text style={styles.tagBestValueText}>BEST VALUE</Text>
-              </View>
-            </View>
-
-            <TouchableOpacity
-              activeOpacity={0.85}
-              onPress={handleOpenUpgradeModal}
-              style={styles.subscribeBtn}>
-              <Text style={styles.subscribeBtnText}>Subscribe</Text>
-            </TouchableOpacity>
-          </View>
-        </View>
-
-        {/* CARD 3: Monthly Plan (Bottom Card) */}
-        <View style={styles.planCardMonthly}>
-          <Text style={styles.planBadgeSub}>Billed monthly • Auto-renewable</Text>
-          <Text style={styles.planDisclaimer}>Cancel anytime from Google Play</Text>
-          <Text style={styles.planTitle}>Monthly Plan</Text>
-
-          <View style={styles.pricingRow}>
-            <View style={styles.priceWrap}>
-              <Text style={[styles.priceMain, { color: '#00838F' }]}>₹199</Text>
-              <Text style={styles.priceStrike}>₹399</Text>
-            </View>
-
-            <TouchableOpacity
-              activeOpacity={0.85}
-              onPress={handleOpenUpgradeModal}
-              style={[styles.subscribeBtn, { backgroundColor: '#00838F' }]}>
-              <Text style={styles.subscribeBtnText}>Subscribe</Text>
-            </TouchableOpacity>
-          </View>
-        </View>
+            );
+          })
+        )}
       </ScrollView>
 
       {/* Full Screen Premium Modal with simulated checkout, success & fail */}

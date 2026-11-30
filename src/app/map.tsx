@@ -22,6 +22,7 @@ import { SettingsStore } from '@/services/settingsStore';
 import { VoiceService } from '@/services/voiceService';
 import {
   WaypointItem,
+  addWaypoint,
   getActiveTarget,
   getWaypoints,
   setActiveTarget,
@@ -175,13 +176,8 @@ export default function MarineMapScreen() {
   const [northUp, setNorthUp] = useState<boolean>(true);
   const [weatherOverlay, setWeatherOverlay] = useState<boolean>(false);
 
-  // Recorded Breadcrumb Track History
-  const [trackHistory, setTrackHistory] = useState<Array<{ lat: number; lon: number }>>([
-    { lat: 20.7412, lon: 71.069 },
-    { lat: 20.7418, lon: 71.0702 },
-    { lat: 20.7424, lon: 71.0712 },
-    { lat: 20.7428, lon: 71.0718 },
-  ]);
+  // Recorded Breadcrumb Track History (populated only during active recording)
+  const [trackHistory, setTrackHistory] = useState<Array<{ lat: number; lon: number }>>([]);
 
   // Offline Tile Cache State
   const [showOfflineModal, setShowOfflineModal] = useState<boolean>(false);
@@ -333,8 +329,8 @@ export default function MarineMapScreen() {
       if (loc.latitude && loc.longitude) {
         setBoatLat(loc.latitude);
         setBoatLon(loc.longitude);
-        setLatStr(loc.latDmf);
-        setLonStr(loc.lonDmf);
+        setLatStr(loc.latFormatted);
+        setLonStr(loc.lonFormatted);
 
         if (isRecording) {
           setTrackHistory((prev) => [
@@ -537,20 +533,20 @@ export default function MarineMapScreen() {
 
   // Drop Waypoint at Current Boat Position
   const handleDropWaypoint = () => {
-    const newWp: WaypointItem = {
-      id: `wp-${Date.now()}`,
+    const newWp = addWaypoint({
       name: `Mark #${Math.floor(Math.random() * 900 + 100)}`,
+      latitude: boatLat,
+      longitude: boatLon,
       latDeg: latStr.split(' ')[1]?.replace('°', '') || '20',
       latMin: latStr.split(' ')[2]?.replace("'", '') || '44.572',
-      latDir: (latStr.split(' ')[0] as any) || 'N',
+      latDir: (latStr.split(' ')[0] as 'N' | 'S') || 'N',
       lonDeg: lonStr.split(' ')[1]?.replace('°', '') || '71',
       lonMin: lonStr.split(' ')[2]?.replace("'", '') || '04.313',
-      lonDir: (lonStr.split(' ')[0] as any) || 'E',
+      lonDir: (lonStr.split(' ')[0] as 'E' | 'W') || 'E',
       icon: '📍',
       distance: '0.00 Mi',
       bearing: '000°',
-      createdAt: new Date().toISOString().split('T')[0],
-    };
+    });
     handleSelectWaypoint(newWp);
     Alert.alert('Waypoint Marked! 📍', `Saved "${newWp.name}" at boat GPS coordinates.`);
   };

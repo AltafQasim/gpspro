@@ -79,45 +79,58 @@ export default function CompassScreen() {
   }>();
 
   // Navigation Telemetry State
-  const [heading, setHeading] = useState<number>(354);
-  const [targetBearing, setTargetBearing] = useState<number>(135);
-  const [isNavigating, setIsNavigating] = useState<boolean>(true);
+  const [heading, setHeading] = useState<number>(0);
+  const [targetBearing, setTargetBearing] = useState<number>(0);
+  const [isNavigating, setIsNavigating] = useState<boolean>(() => Boolean(getActiveTarget()));
   const [isMuted, setIsMuted] = useState<boolean>(() => !SettingsStore.getSettings().voiceAnnounce);
-  const [speedKnots, setSpeedKnots] = useState<number>(4.2);
+  const [speedKnots, setSpeedKnots] = useState<number>(0);
   const [nightMode, setNightMode] = useState<boolean>(() => SettingsStore.isNightMode());
 
-  // Target Information State
-  const [targetName, setTargetName] = useState<string>('7ka cheo ram reef');
-  const [targetCoords, setTargetCoords] = useState<string>("N 20° 43.945', E 71° 04.794'");
-  const [distanceNmi, setDistanceNmi] = useState<string>(() => SettingsStore.convertDistanceString('1.82 Mi'));
+  // Target Information State (hydrated from active waypoint if any)
+  const [targetName, setTargetName] = useState<string>(() => getActiveTarget()?.name || '');
+  const [targetCoords, setTargetCoords] = useState<string>(() => {
+    const active = getActiveTarget();
+    return active
+      ? `${active.latDir} ${active.latDeg}° ${active.latMin}', ${active.lonDir} ${active.lonDeg}° ${active.lonMin}'`
+      : '--';
+  });
+  const [distanceNmi, setDistanceNmi] = useState<string>(() => {
+    const active = getActiveTarget();
+    return active ? SettingsStore.convertDistanceString(active.distance) : '--';
+  });
   const [showWaypointModal, setShowWaypointModal] = useState<boolean>(false);
   const [modalSearch, setModalSearch] = useState<string>('');
 
   // Live Mobile GPS & Sensor Telemetry State
-  const [currentPosLat, setCurrentPosLat] = useState<string>("N 20° 44.571'");
-  const [currentPosLon, setCurrentPosLon] = useState<string>("E 71° 04.313'");
+  const [currentPosLat, setCurrentPosLat] = useState<string>('--');
+  const [currentPosLon, setCurrentPosLon] = useState<string>('--');
   const [hasGpsFix, setHasGpsFix] = useState<boolean>(false);
   const [sensorActive, setSensorActive] = useState<boolean>(false);
   const [permissionStatus, setPermissionStatus] = useState<'granted' | 'denied' | 'undetermined'>('undetermined');
-  const etaTime = '08:42 PM';
-  const currentTime = '08:17 PM';
-  const moonRise = '5:46 PM';
-  const moonSet = '5:07 AM';
-  const moonIllumination = '99%';
+  const etaTime = '--';
+  const currentTime = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  const moonRise = '--';
+  const moonSet = '--';
+  const moonIllumination = '--';
 
   // Continuous rotation animation refs (shortest angle calculation)
-  const accumulatedRotationRef = useRef<number>(-354);
-  const accumulatedArrowRef = useRef<number>(141);
-  const rotationAnim = useRef(new Animated.Value(-354)).current;
-  const arrowRotateAnim = useRef(new Animated.Value(141)).current;
+  const accumulatedRotationRef = useRef<number>(0);
+  const accumulatedArrowRef = useRef<number>(0);
+  const rotationAnim = useRef(new Animated.Value(0)).current;
+  const arrowRotateAnim = useRef(new Animated.Value(0)).current;
 
   // Real-time synced references for gestures & listeners
-  const headingRef = useRef<number>(354);
-  const targetBearingRef = useRef<number>(135);
-  const isNavigatingRef = useRef<boolean>(true);
-  const targetNameRef = useRef<string>('7ka cheo ram reef');
-  const panStartHeadingRef = useRef<number>(354);
-  const targetPointRef = useRef<{ lat: number; lon: number } | null>({ lat: 20.732417, lon: 71.0799 });
+  const initialActiveTarget = getActiveTarget();
+  const headingRef = useRef<number>(0);
+  const targetBearingRef = useRef<number>(0);
+  const isNavigatingRef = useRef<boolean>(Boolean(initialActiveTarget));
+  const targetNameRef = useRef<string>(initialActiveTarget?.name || '');
+  const panStartHeadingRef = useRef<number>(0);
+  const targetPointRef = useRef<{ lat: number; lon: number } | null>(
+    initialActiveTarget
+      ? { lat: initialActiveTarget.latitude, lon: initialActiveTarget.longitude }
+      : null
+  );
   const hasArrivedRef = useRef<boolean>(false);
 
   // Sync refs with state

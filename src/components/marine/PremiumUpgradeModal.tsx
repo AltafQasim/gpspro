@@ -1,6 +1,11 @@
 import { AuthStore } from '@/services/authStore';
 import { SettingsStore } from '@/services/settingsStore';
-import { PlanTransaction, SubscriptionStore } from '@/services/subscriptionStore';
+import {
+  PlanTransaction,
+  SubscriptionPlanInfo,
+  SubscriptionState,
+  SubscriptionStore,
+} from '@/services/subscriptionStore';
 import { useRouter } from 'expo-router';
 import React, { useEffect, useState } from 'react';
 import {
@@ -35,6 +40,9 @@ export const PremiumUpgradeModal: React.FC<PremiumUpgradeModalProps> = ({
   const [flowStep, setFlowStep] = useState<FlowStep>('select_plan');
   const [lastTx, setLastTx] = useState<PlanTransaction | null>(null);
   const [selectedPaymentMethod, setSelectedPaymentMethod] = useState<string>('upi');
+  const [isProcessing, setIsProcessing] = useState<boolean>(false);
+  const [plans, setPlans] = useState<SubscriptionPlanInfo[]>(() => SubscriptionStore.getPlans());
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
 
   const nightMode = propNightMode !== undefined ? propNightMode : SettingsStore.isNightMode();
   const [subState, setSubState] = useState<SubscriptionState>(() => SubscriptionStore.getState());
@@ -48,6 +56,7 @@ export const PremiumUpgradeModal: React.FC<PremiumUpgradeModalProps> = ({
     }
     if (visible) {
       setFlowStep('select_plan');
+      void SubscriptionStore.fetchPlans();
     }
     const unsub = SubscriptionStore.subscribe((state) => {
       setSubState(state);
@@ -55,7 +64,22 @@ export const PremiumUpgradeModal: React.FC<PremiumUpgradeModalProps> = ({
         setSelectedPlan(state.plan);
       }
     });
-    return unsub;
+    const unsubPlans = SubscriptionStore.subscribePlans((nextPlans) => {
+      setPlans(nextPlans);
+    });
+    return () => {
+      unsub();
+      unsubPlans();
+    };
+  }, [visible]);
+
+  useEffect(() => {
+    if (!visible) return;
+    setNowMs(Date.now());
+    const interval = setInterval(() => {
+      setNowMs(Date.now());
+    }, 60000);
+    return () => clearInterval(interval);
   }, [visible]);
 
   const isLocked = propIsLocked !== undefined ? propIsLocked : !SubscriptionStore.isAccessAllowed();
@@ -64,18 +88,32 @@ export const PremiumUpgradeModal: React.FC<PremiumUpgradeModalProps> = ({
     setFlowStep('checkout');
   };
 
-  const handleSimulateSuccess = () => {
-    const tx = SubscriptionStore.activateSubscription(selectedPlan);
-    setLastTx(tx);
-    setFlowStep('success');
+  const handleSimulateSuccess = async () => {
+    if (isProcessing) return;
+    setIsProcessing(true);
+    const res = await SubscriptionStore.processPayment(selectedPlan, selectedPaymentMethod, 'success');
+    setIsProcessing(false);
+    if (res.tx) {
+      setLastTx(res.tx);
+      setFlowStep('success');
+    } else {
+      setFlowStep('failed');
+    }
   };
 
-  const handleSimulateFailure = () => {
-    const tx = SubscriptionStore.recordFailedTransaction(
+  const handleSimulateFailure = async () => {
+    if (isProcessing) return;
+    setIsProcessing(true);
+    const res = await SubscriptionStore.processPayment(
       selectedPlan,
+      selectedPaymentMethod,
+      'failed',
       'Bank UPI Gateway timed out. Payment was not deducted.'
     );
-    setLastTx(tx);
+    setIsProcessing(false);
+    if (res.tx) {
+      setLastTx(res.tx);
+    }
     setFlowStep('failed');
   };
 
@@ -89,9 +127,10 @@ export const PremiumUpgradeModal: React.FC<PremiumUpgradeModalProps> = ({
   };
 
   const handleLogout = () => {
-    AuthStore.logout();
-    onClose();
-    router.replace('/login');
+    void AuthStore.logout().then(() => {
+      onClose();
+      router.replace('/login');
+    });
   };
 
   const handleWhatsAppHelp = () => {
@@ -146,18 +185,75 @@ export const PremiumUpgradeModal: React.FC<PremiumUpgradeModalProps> = ({
         failedText: '#DC2626',
       };
 
-  const planAmount = selectedPlan === 'yearly' ? 950 : selectedPlan === 'monthly' ? 100 : 2499;
+  const activePlanObj = plans.find((p) => p.id === selectedPlan);
+  const planAmount = activePlanObj?.priceInr ?? (selectedPlan === 'yearly' ? 950 : selectedPlan === 'monthly' ? 100 : 2499);
   const planLabel =
-    selectedPlan === 'yearly'
+    activePlanObj?.title ??
+    (selectedPlan === 'yearly'
       ? 'Yearly Pro Pass (12 Months)'
       : selectedPlan === 'monthly'
       ? 'Monthly Fisherman Pass (30 Days)'
-      : 'Lifetime Skipper Pass (Permanent)';
+      : 'Lifetime Skipper Pass (Permanent)');
 
-  // Calculate formatted expiry info
+  // Calculate formatted expiry info (days + hours for trial)
   const daysLeft = subState.isSubscribed
-    ? SubscriptionStore.getPlanDaysRemaining()
-    : SubscriptionStore.getTrialDaysRemaining();
+    ? SubscriptionStore.getPlanDaysRemaining(subState, nowMs)
+    : SubscriptionStore.getTrialDaysRemaining(subState, nowMs);
+  const trialRemaining = SubscriptionStore.getTrialTimeRemaining(subState, nowMs);
+
+  const formatExpiryDisplay = (raw: string | undefined, includeTime: boolean): string => {
+    if (!raw) return 'N/A';
+    if (raw === 'Lifetime' || raw === 'Expired') return raw;
+    const parsed = new Date(raw);
+    if (isNaN(parsed.getTime())) return raw;
+    const datePart = parsed.toLocaleDateString('en-IN', {
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+    });
+    if (!includeTime) return datePart;
+    const timePart = parsed.toLocaleTimeString('en-IN', {
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: true,
+    });
+    return `${datePart}, ${timePart}`;
+  };
+
+  const pillRemainingText = subState.isSubscribed
+    ? subState.plan === 'lifetime'
+      ? '∞ Lifetime'
+      : `⏳ ${daysLeft} ${daysLeft === 1 ? 'Day' : 'Days'} Left`
+    : isLocked || trialRemaining.totalMs <= 0
+      ? '⏳ 0d 0h Left'
+      : trialRemaining.days > 0
+        ? `⏳ ${trialRemaining.days}d ${trialRemaining.hours}h Left`
+        : `⏳ ${trialRemaining.hours}h ${trialRemaining.minutes}m Left`;
+
+  const trialDetailedRemaining =
+    trialRemaining.days > 0
+      ? `${trialRemaining.days} ${trialRemaining.days === 1 ? 'Day' : 'Days'}, ${trialRemaining.hours} ${trialRemaining.hours === 1 ? 'Hour' : 'Hours'}`
+      : `${trialRemaining.hours} ${trialRemaining.hours === 1 ? 'Hour' : 'Hours'}, ${trialRemaining.minutes} ${trialRemaining.minutes === 1 ? 'Min' : 'Mins'}`;
+
+  const expiryLabelText = subState.isSubscribed
+    ? 'Plan Expiry Date:'
+    : isLocked
+      ? 'Trial Ended On:'
+      : 'Trial Ends On:';
+
+  const expiryValueText = subState.isSubscribed
+    ? subState.plan === 'lifetime'
+      ? 'Lifetime (No Expiry)'
+      : formatExpiryDisplay(subState.activePlanExpiry, false)
+    : formatExpiryDisplay(subState.trialExpiresAt || subState.activePlanExpiry, true);
+
+  const progressWidthPercent: `${number}%` = subState.isSubscribed
+    ? subState.plan === 'lifetime'
+      ? '100%'
+      : `${Math.max(8, Math.min(100, Math.round((daysLeft / (subState.plan === 'monthly' ? 30 : 365)) * 100)))}%`
+    : isLocked
+      ? '100%'
+      : `${Math.max(4, Math.min(100, Math.round((trialRemaining.totalMs / trialRemaining.totalDurationMs) * 100)))}%`;
 
   return (
     <Modal
@@ -290,7 +386,7 @@ export const PremiumUpgradeModal: React.FC<PremiumUpgradeModalProps> = ({
 
                 <View style={[styles.daysLeftPill, { backgroundColor: nightMode ? '#1E293B' : '#FFFFFF' }]}>
                   <Text style={[styles.daysLeftText, { color: colors.textPrimary }]}>
-                    ⏳ {daysLeft} {daysLeft === 1 ? 'Day' : 'Days'} Remaining
+                    {pillRemainingText}
                   </Text>
                 </View>
               </View>
@@ -310,12 +406,23 @@ export const PremiumUpgradeModal: React.FC<PremiumUpgradeModalProps> = ({
 
                 <View style={styles.expiryRow}>
                   <Text style={[styles.expiryLabel, { color: colors.textSecondary }]}>
-                    Plan Expiry Date:
+                    {expiryLabelText}
                   </Text>
                   <Text style={[styles.expiryValue, { color: colors.gold }]}>
-                    {subState.activePlanExpiry || 'N/A'}
+                    {expiryValueText}
                   </Text>
                 </View>
+
+                {!subState.isSubscribed && !isLocked && (
+                  <View style={styles.expiryRow}>
+                    <Text style={[styles.expiryLabel, { color: colors.textSecondary }]}>
+                      Time Remaining:
+                    </Text>
+                    <Text style={[styles.expiryValue, { color: colors.cyan }]}>
+                      {trialDetailedRemaining}
+                    </Text>
+                  </View>
+                )}
 
                 {/* Progress bar visual for plan duration */}
                 <View style={[styles.progressBarTrack, { backgroundColor: nightMode ? '#1E293B' : '#CBD5E1' }]}>
@@ -323,7 +430,7 @@ export const PremiumUpgradeModal: React.FC<PremiumUpgradeModalProps> = ({
                     style={[
                       styles.progressBarFill,
                       {
-                        width: subState.isSubscribed ? '85%' : isLocked ? '100%' : '55%',
+                        width: progressWidthPercent,
                         backgroundColor: subState.isSubscribed
                           ? '#10B981'
                           : isLocked
@@ -342,126 +449,96 @@ export const PremiumUpgradeModal: React.FC<PremiumUpgradeModalProps> = ({
             </Text>
 
             <View style={styles.plansContainer}>
-              {/* Plan 1: Yearly Pro (Recommended) */}
-              <TouchableOpacity
-                activeOpacity={0.88}
-                onPress={() => setSelectedPlan('yearly')}
-                style={[
-                  styles.planCard,
-                  {
-                    backgroundColor:
-                      selectedPlan === 'yearly' ? colors.planSelectedBg : colors.planUnselectedBg,
-                    borderColor:
-                      selectedPlan === 'yearly' ? colors.planSelectedBorder : colors.planUnselectedBorder,
-                    borderWidth: selectedPlan === 'yearly' ? 2 : 1.2,
-                  },
-                ]}>
-                <View style={styles.planCardTop}>
-                  <View style={styles.planNameWrap}>
-                    <Text style={[styles.planTitle, { color: colors.textPrimary }]}>
-                      YEARLY PRO PASS
-                    </Text>
-                    <View style={[styles.bestValueBadge, { backgroundColor: '#F59E0B' }]}>
-                      <Text style={styles.bestValueBadgeText}>⭐ 60% OFF • RECOMMENDED</Text>
+              {(plans.length > 0
+                ? plans
+                : [
+                    {
+                      id: 'yearly' as const,
+                      title: 'Yearly Pro Pass',
+                      subtitle: '60% OFF • RECOMMENDED',
+                      priceInr: 950,
+                      durationDays: 365,
+                    },
+                    {
+                      id: 'monthly' as const,
+                      title: 'Monthly Fisherman Pass',
+                      subtitle: 'Flexible • 30 Days Access',
+                      priceInr: 100,
+                      durationDays: 30,
+                    },
+                    {
+                      id: 'lifetime' as const,
+                      title: 'Lifetime Skipper Pass',
+                      subtitle: 'ONE-TIME PAYMENT',
+                      priceInr: 2499,
+                      durationDays: null,
+                    },
+                  ]
+              ).map((planItem) => {
+                const isSelected = selectedPlan === planItem.id;
+                const badgeText =
+                  planItem.id === 'yearly'
+                    ? '⭐ RECOMMENDED'
+                    : planItem.id === 'lifetime'
+                    ? '⚓ ONE-TIME PAYMENT'
+                    : null;
+                return (
+                  <TouchableOpacity
+                    key={planItem.id}
+                    activeOpacity={0.88}
+                    onPress={() => setSelectedPlan(planItem.id)}
+                    style={[
+                      styles.planCard,
+                      {
+                        backgroundColor: isSelected ? colors.planSelectedBg : colors.planUnselectedBg,
+                        borderColor: isSelected ? colors.planSelectedBorder : colors.planUnselectedBorder,
+                        borderWidth: isSelected ? 2 : 1.2,
+                      },
+                    ]}>
+                    <View style={styles.planCardTop}>
+                      <View style={styles.planNameWrap}>
+                        <Text style={[styles.planTitle, { color: colors.textPrimary }]}>
+                          {planItem.title.toUpperCase()}
+                        </Text>
+                        {badgeText && (
+                          <View
+                            style={[
+                              styles.bestValueBadge,
+                              { backgroundColor: planItem.id === 'lifetime' ? '#10B981' : '#F59E0B' },
+                            ]}>
+                            <Text style={styles.bestValueBadgeText}>{badgeText}</Text>
+                          </View>
+                        )}
+                      </View>
+
+                      <View style={styles.radioCircle}>
+                        {isSelected && <View style={[styles.radioDot, { backgroundColor: colors.cyan }]} />}
+                      </View>
                     </View>
-                  </View>
 
-                  <View style={styles.radioCircle}>
-                    {selectedPlan === 'yearly' && (
-                      <View style={[styles.radioDot, { backgroundColor: colors.cyan }]} />
-                    )}
-                  </View>
-                </View>
-
-                <View style={styles.pricingRow}>
-                  <Text style={[styles.currencySymbol, { color: colors.gold }]}>₹</Text>
-                  <Text style={[styles.priceBig, { color: colors.textPrimary }]}>950</Text>
-                  <Text style={[styles.pricePeriod, { color: colors.textSecondary }]}>/ year</Text>
-                  <View style={[styles.moCostPill, { backgroundColor: nightMode ? '#1E293B' : '#E2E8F0' }]}>
-                    <Text style={[styles.moCostText, { color: colors.cyan }]}>Only ₹79/month</Text>
-                  </View>
-                </View>
-
-                <Text style={[styles.planPerksSummary, { color: colors.textSecondary }]}>
-                  ✓ 365 days of offline Arabian Sea depth charts, unlimited waypoints, and solunar bite forecasting.
-                </Text>
-              </TouchableOpacity>
-
-              {/* Plan 2: Monthly Starter */}
-              <TouchableOpacity
-                activeOpacity={0.88}
-                onPress={() => setSelectedPlan('monthly')}
-                style={[
-                  styles.planCard,
-                  {
-                    backgroundColor:
-                      selectedPlan === 'monthly' ? colors.planSelectedBg : colors.planUnselectedBg,
-                    borderColor:
-                      selectedPlan === 'monthly' ? colors.planSelectedBorder : colors.planUnselectedBorder,
-                    borderWidth: selectedPlan === 'monthly' ? 2 : 1.2,
-                  },
-                ]}>
-                <View style={styles.planCardTop}>
-                  <Text style={[styles.planTitle, { color: colors.textPrimary }]}>
-                    MONTHLY FISHERMAN PASS
-                  </Text>
-                  <View style={styles.radioCircle}>
-                    {selectedPlan === 'monthly' && (
-                      <View style={[styles.radioDot, { backgroundColor: colors.cyan }]} />
-                    )}
-                  </View>
-                </View>
-
-                <View style={styles.pricingRow}>
-                  <Text style={[styles.currencySymbol, { color: colors.gold }]}>₹</Text>
-                  <Text style={[styles.priceBig, { color: colors.textPrimary }]}>100</Text>
-                  <Text style={[styles.pricePeriod, { color: colors.textSecondary }]}>/ month</Text>
-                  <Text style={[styles.planSubtleNote, { color: colors.textSecondary }]}>
-                    Flexible • 30 Days Access
-                  </Text>
-                </View>
-              </TouchableOpacity>
-
-              {/* Plan 3: Lifetime Skipper Pass */}
-              <TouchableOpacity
-                activeOpacity={0.88}
-                onPress={() => setSelectedPlan('lifetime')}
-                style={[
-                  styles.planCard,
-                  {
-                    backgroundColor:
-                      selectedPlan === 'lifetime' ? colors.planSelectedBg : colors.planUnselectedBg,
-                    borderColor:
-                      selectedPlan === 'lifetime' ? colors.planSelectedBorder : colors.planUnselectedBorder,
-                    borderWidth: selectedPlan === 'lifetime' ? 2 : 1.2,
-                  },
-                ]}>
-                <View style={styles.planCardTop}>
-                  <View style={styles.planNameWrap}>
-                    <Text style={[styles.planTitle, { color: colors.textPrimary }]}>
-                      LIFETIME SKIPPER PASS
-                    </Text>
-                    <View style={[styles.bestValueBadge, { backgroundColor: '#10B981' }]}>
-                      <Text style={styles.bestValueBadgeText}>⚓ ONE-TIME PAYMENT</Text>
+                    <View style={styles.pricingRow}>
+                      <Text style={[styles.currencySymbol, { color: colors.gold }]}>₹</Text>
+                      <Text style={[styles.priceBig, { color: colors.textPrimary }]}>
+                        {planItem.priceInr}
+                      </Text>
+                      <Text style={[styles.pricePeriod, { color: colors.textSecondary }]}>
+                        {planItem.durationDays === 365
+                          ? '/ year'
+                          : planItem.durationDays === 30
+                          ? '/ month'
+                          : 'forever'}
+                      </Text>
                     </View>
-                  </View>
 
-                  <View style={styles.radioCircle}>
-                    {selectedPlan === 'lifetime' && (
-                      <View style={[styles.radioDot, { backgroundColor: colors.cyan }]} />
-                    )}
-                  </View>
-                </View>
-
-                <View style={styles.pricingRow}>
-                  <Text style={[styles.currencySymbol, { color: colors.gold }]}>₹</Text>
-                  <Text style={[styles.priceBig, { color: colors.textPrimary }]}>2,499</Text>
-                  <Text style={[styles.pricePeriod, { color: colors.textSecondary }]}>forever</Text>
-                </View>
-                <Text style={[styles.planPerksSummary, { color: colors.textSecondary }]}>
-                  ✓ Permanent ownership. Lifetime bathymetric updates, VHF channel assist & device sync.
-                </Text>
-              </TouchableOpacity>
+                    <Text style={[styles.planPerksSummary, { color: colors.textSecondary }]}>
+                      {planItem.subtitle ||
+                        (planItem.durationDays
+                          ? `✓ ${planItem.durationDays} days full offshore navigation access.`
+                          : '✓ Permanent ownership with lifetime updates & device sync.')}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
             </View>
 
             {/* Key Marine Features Included */}
@@ -616,9 +693,12 @@ export const PremiumUpgradeModal: React.FC<PremiumUpgradeModalProps> = ({
             <View style={styles.simButtonsCol}>
               <TouchableOpacity
                 activeOpacity={0.85}
-                onPress={handleSimulateSuccess}
-                style={[styles.simSuccessBtn, { backgroundColor: '#10B981' }]}>
-                <Text style={styles.simActionBtnText}>✅ SIMULATE PAYMENT SUCCESS</Text>
+                disabled={isProcessing}
+                onPress={() => void handleSimulateSuccess()}
+                style={[styles.simSuccessBtn, { backgroundColor: '#10B981', opacity: isProcessing ? 0.65 : 1 }]}>
+                <Text style={styles.simActionBtnText}>
+                  {isProcessing ? 'PROCESSING...' : '✅ SIMULATE PAYMENT SUCCESS'}
+                </Text>
                 <Text style={styles.simActionBtnSubText}>
                   Test successful activation, receipt, and unlocked state
                 </Text>
@@ -626,8 +706,9 @@ export const PremiumUpgradeModal: React.FC<PremiumUpgradeModalProps> = ({
 
               <TouchableOpacity
                 activeOpacity={0.85}
-                onPress={handleSimulateFailure}
-                style={[styles.simFailBtn, { backgroundColor: '#EF4444' }]}>
+                disabled={isProcessing}
+                onPress={() => void handleSimulateFailure()}
+                style={[styles.simFailBtn, { backgroundColor: '#EF4444', opacity: isProcessing ? 0.65 : 1 }]}>
                 <Text style={styles.simActionBtnText}>❌ SIMULATE PAYMENT FAILURE / REJECT</Text>
                 <Text style={styles.simActionBtnSubText}>
                   Test bank decline, error handling, and retry UI
@@ -827,13 +908,7 @@ export const PremiumUpgradeModal: React.FC<PremiumUpgradeModalProps> = ({
               onPress={handleStartCheckout}
               style={[styles.upgradeCtaBtn, { backgroundColor: '#2563EB' }]}>
               <Text style={styles.upgradeCtaText}>
-                {selectedPlan === 'yearly'
-                  ? isLocked
-                    ? 'Activate Yearly Pro • ₹950/yr'
-                    : 'Upgrade to Yearly Pro • ₹950/yr'
-                  : selectedPlan === 'lifetime'
-                  ? 'Activate Lifetime Skipper • ₹2,499'
-                  : 'Activate 30-Day Pass • ₹100'}
+                {isLocked ? `Activate ${planLabel}` : `Upgrade to ${planLabel}`} • ₹{planAmount}
               </Text>
             </TouchableOpacity>
 
@@ -841,22 +916,12 @@ export const PremiumUpgradeModal: React.FC<PremiumUpgradeModalProps> = ({
               Secured by Google Play Billing • Instant UPI Activation • Cancel Anytime
             </Text>
 
-            {/* Optional Logout & Developer Escape Link when locked */}
+            {/* Logout option when locked */}
             {isLocked && (
               <View style={{ alignItems: 'center', gap: 4, marginTop: 4 }}>
                 <TouchableOpacity onPress={handleLogout} style={styles.logoutLinkBtn}>
                   <Text style={styles.logoutLinkText}>
-                    Sign in with another mobile number (Logout)
-                  </Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  onPress={() => {
-                    SubscriptionStore.resetTrial();
-                    onClose();
-                  }}
-                  style={{ paddingVertical: 4 }}>
-                  <Text style={{ color: '#38BDF8', fontSize: 11.5, fontWeight: '700' }}>
-                    🛠️ Developer: Reset Trial & Unlock Screen
+                    Sign in with another Google account (Logout)
                   </Text>
                 </TouchableOpacity>
               </View>

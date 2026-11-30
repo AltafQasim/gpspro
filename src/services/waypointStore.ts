@@ -1,41 +1,39 @@
-// Marine Waypoint Store - Normalized & Database-Ready Schema
-// Fully persistent to LocalStorage with Cloud Database (Firestore / PostgreSQL) synchronization support
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import * as Crypto from 'expo-crypto';
+import { Platform } from 'react-native';
 
+import { supabase } from '@/lib/supabase';
 import { AuthStore } from './authStore';
 
 export interface WaypointItem {
   id: string;
-  userId: string; // Captain ID / Phone
+  userId: string;
   name: string;
-
-  // Normalized GIS Coordinates (Standard Decimal Degrees for spatial queries & map rendering)
   latitude: number;
   longitude: number;
-
-  // Nautical DDM (Degree & Decimal Minutes) Components
   latDeg: string;
   latMin: string;
   latDir: 'N' | 'S';
   lonDeg: string;
   lonMin: string;
   lonDir: 'E' | 'W';
-
-  // Marine Metadata
   icon: string;
   distance: string;
   bearing: string;
   depthMeters?: number;
   notes?: string;
-
-  // Database Synchronization & Audit Timestamps
-  createdAt: string; // ISO 8601 UTC
-  updatedAt: string; // ISO 8601 UTC
+  isActiveTarget?: boolean;
+  createdAt: string;
+  updatedAt: string;
   syncStatus: 'local' | 'synced' | 'pending';
   isDeleted?: boolean;
 }
 
-// Convert DDM to Standard Decimal Degrees
-export function dmmToDecimal(deg: number | string, min: number | string, dir: 'N' | 'S' | 'E' | 'W'): number {
+export function dmmToDecimal(
+  deg: number | string,
+  min: number | string,
+  dir: 'N' | 'S' | 'E' | 'W'
+): number {
   const d = Math.abs(parseFloat(String(deg)) || 0);
   const m = Math.abs(parseFloat(String(min)) || 0);
   let dec = d + m / 60;
@@ -45,8 +43,10 @@ export function dmmToDecimal(deg: number | string, min: number | string, dir: 'N
   return Number(dec.toFixed(7));
 }
 
-// Convert Decimal Degrees to DDM
-export function decimalToDmm(dec: number, isLatitude: boolean): { deg: string; min: string; dir: 'N' | 'S' | 'E' | 'W' } {
+export function decimalToDmm(
+  dec: number,
+  isLatitude: boolean
+): { deg: string; min: string; dir: 'N' | 'S' | 'E' | 'W' } {
   const abs = Math.abs(dec);
   const deg = Math.floor(abs).toString();
   const min = ((abs - Math.floor(abs)) * 60).toFixed(3);
@@ -59,240 +59,310 @@ export function decimalToDmm(dec: number, isLatitude: boolean): { deg: string; m
   return { deg, min, dir };
 }
 
-export const INITIAL_WAYPOINTS: WaypointItem[] = [
-  {
-    id: 'wp-1',
-    userId: 'default_captain',
-    name: 'jati nvabdar',
-    latitude: 20.7476833,
-    longitude: 71.0888833,
-    latDeg: '20',
-    latMin: '44.861',
-    latDir: 'N',
-    lonDeg: '71',
-    lonMin: '05.333',
-    lonDir: 'E',
-    icon: '📍',
-    distance: '1.15 Mi',
-    bearing: '73°',
-    createdAt: '2026-09-20T00:00:00.000Z',
-    updatedAt: '2026-09-20T00:00:00.000Z',
-    syncStatus: 'local',
-  },
-  {
-    id: 'wp-2',
-    userId: 'default_captain',
-    name: '7ka cheo ram madir sama',
-    latitude: 20.7324167,
-    longitude: 71.0799000,
-    latDeg: '20',
-    latMin: '43.945',
-    latDir: 'N',
-    lonDeg: '71',
-    lonMin: '04.794',
-    lonDir: 'E',
-    icon: '📍',
-    distance: '0.89 Mi',
-    bearing: '144°',
-    createdAt: '2026-09-21T00:00:00.000Z',
-    updatedAt: '2026-09-21T00:00:00.000Z',
-    syncStatus: 'local',
-  },
-  {
-    id: 'wp-3',
-    userId: 'default_captain',
-    name: '19GHARI JAM BA CHARO MORA',
-    latitude: 20.7267833,
-    longitude: 71.0435167,
-    latDeg: '20',
-    latMin: '43.607',
-    latDir: 'N',
-    lonDeg: '71',
-    lonMin: '02.611',
-    lonDir: 'E',
-    icon: '📍',
-    distance: '2.14 Mi',
-    bearing: '238°',
-    createdAt: '2026-09-22T00:00:00.000Z',
-    updatedAt: '2026-09-22T00:00:00.000Z',
-    syncStatus: 'local',
-  },
-  {
-    id: 'wp-4',
-    userId: 'default_captain',
-    name: '24amin choika',
-    latitude: 20.7298833,
-    longitude: 71.0975833,
-    latDeg: '20',
-    latMin: '43.793',
-    latDir: 'N',
-    lonDeg: '71',
-    lonMin: '05.855',
-    lonDir: 'E',
-    icon: '📍',
-    distance: '1.89 Mi',
-    bearing: '118°',
-    createdAt: '2026-09-22T00:00:00.000Z',
-    updatedAt: '2026-09-22T00:00:00.000Z',
-    syncStatus: 'local',
-  },
-  {
-    id: 'wp-5',
-    userId: 'default_captain',
-    name: '25amin',
-    latitude: 20.7301000,
-    longitude: 71.0959167,
-    latDeg: '20',
-    latMin: '43.806',
-    latDir: 'N',
-    lonDeg: '71',
-    lonMin: '05.755',
-    lonDir: 'E',
-    icon: '📍',
-    distance: '1.79 Mi',
-    bearing: '119°',
-    createdAt: '2026-09-23T00:00:00.000Z',
-    updatedAt: '2026-09-23T00:00:00.000Z',
-    syncStatus: 'local',
-  },
-  {
-    id: 'wp-6',
-    userId: 'default_captain',
-    name: '26amin ka par ba chero',
-    latitude: 20.7296167,
-    longitude: 71.0965167,
-    latDeg: '20',
-    latMin: '43.777',
-    latDir: 'N',
-    lonDeg: '71',
-    lonMin: '05.791',
-    lonDir: 'E',
-    icon: '📍',
-    distance: '1.84 Mi',
-    bearing: '119°',
-    createdAt: '2026-09-23T00:00:00.000Z',
-    updatedAt: '2026-09-23T00:00:00.000Z',
-    syncStatus: 'local',
-  },
-  {
-    id: 'wp-7',
-    userId: 'default_captain',
-    name: '27amin ka ka chero',
-    latitude: 20.7302167,
-    longitude: 71.0961000,
-    latDeg: '20',
-    latMin: '43.813',
-    latDir: 'N',
-    lonDeg: '71',
-    lonMin: '05.766',
-    lonDir: 'E',
-    icon: '📍',
-    distance: '1.79 Mi',
-    bearing: '119°',
-    createdAt: '2026-09-24T00:00:00.000Z',
-    updatedAt: '2026-09-24T00:00:00.000Z',
-    syncStatus: 'local',
-  },
-  {
-    id: 'wp-8',
-    userId: 'default_captain',
-    name: '28ka par ka chero amin',
-    latitude: 20.7326000,
-    longitude: 71.0945833,
-    latDeg: '20',
-    latMin: '43.956',
-    latDir: 'N',
-    lonDeg: '71',
-    lonMin: '05.675',
-    lonDir: 'E',
-    icon: '📍',
-    distance: '1.63 Mi',
-    bearing: '115°',
-    createdAt: '2026-09-24T00:00:00.000Z',
-    updatedAt: '2026-09-24T00:00:00.000Z',
-    syncStatus: 'local',
-  },
-  {
-    id: 'wp-9',
-    userId: 'default_captain',
-    name: '29ka par ba chero amin sama',
-    latitude: 20.7323667,
-    longitude: 71.0947500,
-    latDeg: '20',
-    latMin: '43.942',
-    latDir: 'N',
-    lonDeg: '71',
-    lonMin: '05.685',
-    lonDir: 'E',
-    icon: '📍',
-    distance: '1.65 Mi',
-    bearing: '116°',
-    createdAt: '2026-09-25T00:00:00.000Z',
-    updatedAt: '2026-09-25T00:00:00.000Z',
-    syncStatus: 'local',
-  },
-  {
-    id: 'wp-10',
-    userId: 'default_captain',
-    name: '30aminsama ba par ka chero',
-    latitude: 20.7299833,
-    longitude: 71.0965167,
-    latDeg: '20',
-    latMin: '43.799',
-    latDir: 'N',
-    lonDeg: '71',
-    lonMin: '05.791',
-    lonDir: 'E',
-    icon: '📍',
-    distance: '1.82 Mi',
-    bearing: '119°',
-    createdAt: '2026-09-25T00:00:00.000Z',
-    updatedAt: '2026-09-25T00:00:00.000Z',
-    syncStatus: 'local',
-  },
-];
+let allStoredWaypoints: WaypointItem[] = [];
+let currentWaypoints: WaypointItem[] = [];
+let activeTargetWaypoint: WaypointItem | null = null;
+let pendingClearAllAt: string | null = null;
+let pushPromise: Promise<boolean> | null = null;
+let fullSyncPromise: Promise<boolean> | null = null;
 
-const WAYPOINTS_STORAGE_KEY = 'gps_fishing_pro_waypoints_v2';
-
-let currentWaypoints: WaypointItem[] = [...INITIAL_WAYPOINTS];
 const waypointListeners = new Set<(list: WaypointItem[]) => void>();
+const targetListeners = new Set<(target: WaypointItem | null) => void>();
 
-// Load from LocalStorage if available
-if (typeof window !== 'undefined' && window.localStorage) {
-  try {
-    const saved = window.localStorage.getItem(WAYPOINTS_STORAGE_KEY);
-    if (saved) {
-      const parsed: WaypointItem[] = JSON.parse(saved);
-      if (Array.isArray(parsed) && parsed.length > 0) {
-        // Ensure every item has normalized lat/lon and timestamps
-        currentWaypoints = parsed.map((wp) => {
-          const lat = wp.latitude ?? dmmToDecimal(wp.latDeg, wp.latMin, wp.latDir);
-          const lon = wp.longitude ?? dmmToDecimal(wp.lonDeg, wp.lonMin, wp.lonDir);
-          return {
-            ...wp,
-            latitude: lat,
-            longitude: lon,
-            userId: wp.userId || 'default_captain',
-            createdAt: wp.createdAt || new Date().toISOString(),
-            updatedAt: wp.updatedAt || new Date().toISOString(),
-            syncStatus: wp.syncStatus || 'local',
-          };
-        });
-      }
+function storageKeyForUser(userId: string | null): string {
+  return `gpspro_waypoints_v3_${userId || 'guest'}`;
+}
+
+function clearMarkerKeyForUser(userId: string | null): string {
+  return `gpspro_waypoints_clear_v1_${userId || 'guest'}`;
+}
+
+function refreshActiveLists() {
+  currentWaypoints = allStoredWaypoints.filter((w) => !w.isDeleted);
+  activeTargetWaypoint = currentWaypoints.find((w) => w.isActiveTarget) || null;
+}
+
+function notifyWaypoints() {
+  waypointListeners.forEach((fn) => {
+    try {
+      fn(currentWaypoints);
+    } catch {
+      // Ignore listener errors
     }
+  });
+}
+
+function notifyTarget() {
+  targetListeners.forEach((fn) => {
+    try {
+      fn(activeTargetWaypoint);
+    } catch {
+      // Ignore listener errors
+    }
+  });
+}
+
+async function persistLocalWaypoints(userId: string | null, list: WaypointItem[]) {
+  if (Platform.OS === 'web' && typeof window === 'undefined') return;
+  try {
+    await AsyncStorage.setItem(storageKeyForUser(userId), JSON.stringify(list));
   } catch {
-    // Silently fall back to default waypoints
+    // Ignore storage quota errors
   }
 }
 
-function persistWaypoints() {
-  if (typeof window !== 'undefined' && window.localStorage) {
+async function persistClearMarker(userId: string | null, clearedAt: string | null) {
+  if (Platform.OS === 'web' && typeof window === 'undefined') return;
+  try {
+    if (clearedAt) {
+      await AsyncStorage.setItem(clearMarkerKeyForUser(userId), clearedAt);
+    } else {
+      await AsyncStorage.removeItem(clearMarkerKeyForUser(userId));
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function toDbRow(wp: WaypointItem, userId: string) {
+  return {
+    id: wp.id,
+    user_id: userId,
+    name: wp.name,
+    latitude: wp.latitude,
+    longitude: wp.longitude,
+    lat_deg: wp.latDeg,
+    lat_min: wp.latMin,
+    lat_dir: wp.latDir,
+    lon_deg: wp.lonDeg,
+    lon_min: wp.lonMin,
+    lon_dir: wp.lonDir,
+    icon: wp.icon || '📍',
+    depth_meters: wp.depthMeters ?? null,
+    notes: wp.notes ?? null,
+    is_active_target: Boolean(wp.isActiveTarget),
+    is_deleted: Boolean(wp.isDeleted),
+    created_at: wp.createdAt,
+    updated_at: wp.updatedAt,
+  };
+}
+
+function fromDbRow(row: any): WaypointItem {
+  return {
+    id: row.id,
+    userId: row.user_id,
+    name: row.name,
+    latitude: Number(row.latitude),
+    longitude: Number(row.longitude),
+    latDeg: String(row.lat_deg),
+    latMin: String(row.lat_min),
+    latDir: row.lat_dir === 'S' ? 'S' : 'N',
+    lonDeg: String(row.lon_deg),
+    lonMin: String(row.lon_min),
+    lonDir: row.lon_dir === 'W' ? 'W' : 'E',
+    icon: row.icon || '📍',
+    distance: '0.00 Mi',
+    bearing: '000°',
+    depthMeters:
+      row.depth_meters !== null && row.depth_meters !== undefined
+        ? Number(row.depth_meters)
+        : undefined,
+    notes: row.notes || undefined,
+    isActiveTarget: Boolean(row.is_active_target),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    syncStatus: 'synced',
+    isDeleted: Boolean(row.is_deleted),
+  };
+}
+
+export function hasPendingWaypointSync(): boolean {
+  return Boolean(pendingClearAllAt) || allStoredWaypoints.some((w) => w.syncStatus !== 'synced');
+}
+
+export function getPendingWaypointSyncCount(): number {
+  const pendingItems = allStoredWaypoints.filter((w) => w.syncStatus !== 'synced').length;
+  return pendingItems + (pendingClearAllAt ? 1 : 0);
+}
+
+export async function pushPendingWaypoints(explicitUserId?: string | null): Promise<boolean> {
+  const userId = explicitUserId ?? AuthStore.getUserId();
+  if (!userId) return false;
+
+  if (pushPromise) return pushPromise;
+
+  pushPromise = (async () => {
     try {
-      window.localStorage.setItem(WAYPOINTS_STORAGE_KEY, JSON.stringify(currentWaypoints));
+      // 1. Flush pending clear-all marker first so older cloud items stay deleted
+      if (pendingClearAllAt) {
+        const clearTimestamp = pendingClearAllAt;
+        const { error: clearErr } = await supabase
+          .from('waypoints')
+          .update({
+            is_deleted: true,
+            is_active_target: false,
+            updated_at: clearTimestamp,
+          })
+          .eq('user_id', userId)
+          .lte('created_at', clearTimestamp);
+
+        if (clearErr) {
+          return false;
+        }
+        pendingClearAllAt = null;
+        await persistClearMarker(userId, null);
+      }
+
+      // 2. Push all pending local mutations (adds, edits, active-target switches, and deletes)
+      const pendingItems = allStoredWaypoints.filter((w) => w.syncStatus !== 'synced');
+      if (pendingItems.length === 0) {
+        return true;
+      }
+
+      const pushedVersions = new Map<string, string>(
+        pendingItems.map((w) => [w.id, w.updatedAt])
+      );
+
+      const { error } = await supabase
+        .from('waypoints')
+        .upsert(
+          pendingItems.map((w) => toDbRow(w, userId)),
+          { onConflict: 'id' }
+        );
+
+      if (error) {
+        return false;
+      }
+
+      // Mark only items whose updatedAt has not changed since the upsert started, and prune synced tombstones
+      allStoredWaypoints = allStoredWaypoints
+        .map((item) => {
+          const pushedAt = pushedVersions.get(item.id);
+          if (pushedAt && item.updatedAt === pushedAt) {
+            return { ...item, syncStatus: 'synced' as const };
+          }
+          return item;
+        })
+        .filter((item) => !(item.isDeleted && item.syncStatus === 'synced'));
+
+      refreshActiveLists();
+      await persistLocalWaypoints(userId, allStoredWaypoints);
+      notifyWaypoints();
+      notifyTarget();
+      return true;
     } catch {
-      // Silently ignore storage quota or serialization error
+      return false;
+    } finally {
+      pushPromise = null;
+    }
+  })();
+
+  return pushPromise;
+}
+
+export async function syncWaypointsWithCloud(explicitUserId?: string | null): Promise<boolean> {
+  const userId = explicitUserId ?? AuthStore.getUserId();
+  if (!userId) return false;
+
+  if (fullSyncPromise) return fullSyncPromise;
+
+  fullSyncPromise = (async () => {
+    try {
+      // Never pull & overwrite local state if pending offline mutations failed to push
+      const pushed = await pushPendingWaypoints(userId);
+      if (!pushed) {
+        return false;
+      }
+
+      const { data, error } = await supabase
+        .from('waypoints')
+        .select('*')
+        .eq('user_id', userId)
+        .eq('is_deleted', false)
+        .order('created_at', { ascending: false });
+
+      if (error || !Array.isArray(data)) {
+        return false;
+      }
+
+      // Preserve any local mutations made while the fetch request was in flight
+      const inFlightPending = new Map<string, WaypointItem>(
+        allStoredWaypoints
+          .filter((w) => w.syncStatus !== 'synced')
+          .map((w) => [w.id, w])
+      );
+
+      const merged: WaypointItem[] = data.map((row) => {
+        const remote = fromDbRow(row);
+        const localOverride = inFlightPending.get(remote.id);
+        if (localOverride) {
+          inFlightPending.delete(remote.id);
+          return localOverride;
+        }
+        return remote;
+      });
+
+      inFlightPending.forEach((pendingNewItem) => {
+        merged.unshift(pendingNewItem);
+      });
+
+      allStoredWaypoints = merged;
+      refreshActiveLists();
+      await persistLocalWaypoints(userId, allStoredWaypoints);
+      notifyWaypoints();
+      notifyTarget();
+      return true;
+    } catch {
+      return false;
+    } finally {
+      fullSyncPromise = null;
+    }
+  })();
+
+  return fullSyncPromise;
+}
+
+export async function initWaypointsForUser(userId: string | null): Promise<void> {
+  if (!userId) {
+    allStoredWaypoints = [];
+    currentWaypoints = [];
+    activeTargetWaypoint = null;
+    pendingClearAllAt = null;
+    notifyWaypoints();
+    notifyTarget();
+    return;
+  }
+
+  // 1. Load offline cache (including pending tombstones & clear-all marker) immediately
+  let cachedList: WaypointItem[] = [];
+  let savedClearAt: string | null = null;
+  if (!(Platform.OS === 'web' && typeof window === 'undefined')) {
+    try {
+      const [saved, clearAt] = await Promise.all([
+        AsyncStorage.getItem(storageKeyForUser(userId)),
+        AsyncStorage.getItem(clearMarkerKeyForUser(userId)),
+      ]);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) {
+          cachedList = parsed;
+        }
+      }
+      savedClearAt = clearAt;
+    } catch {
+      cachedList = [];
+      savedClearAt = null;
     }
   }
+
+  pendingClearAllAt = savedClearAt;
+  allStoredWaypoints = cachedList;
+  refreshActiveLists();
+  notifyWaypoints();
+  notifyTarget();
+
+  // 2. Push pending offline mutations first, then fetch latest from Supabase
+  await syncWaypointsWithCloud(userId);
 }
 
 export function getWaypoints(): WaypointItem[] {
@@ -300,91 +370,170 @@ export function getWaypoints(): WaypointItem[] {
 }
 
 export function setGlobalWaypoints(list: WaypointItem[]) {
-  // Normalize items before saving
-  currentWaypoints = list.map((wp) => {
+  const userId = AuthStore.getUserId();
+  const now = new Date().toISOString();
+
+  const nextIds = new Set(list.map((w) => w.id));
+  const preservedTombstones = allStoredWaypoints
+    .filter((w) => !nextIds.has(w.id))
+    .map((w) => ({
+      ...w,
+      isDeleted: true,
+      isActiveTarget: false,
+      updatedAt: w.isDeleted ? w.updatedAt : now,
+      syncStatus: 'pending' as const,
+    }));
+
+  const updatedActive = list.map((wp) => {
     const lat = wp.latitude ?? dmmToDecimal(wp.latDeg, wp.latMin, wp.latDir);
     const lon = wp.longitude ?? dmmToDecimal(wp.lonDeg, wp.lonMin, wp.lonDir);
     return {
       ...wp,
       latitude: lat,
       longitude: lon,
-      userId: wp.userId || AuthStore.getPhone() || 'default_captain',
-      updatedAt: new Date().toISOString(),
-      syncStatus: wp.syncStatus || 'local',
+      userId: userId || wp.userId || '',
+      updatedAt: now,
+      syncStatus: 'pending' as const,
+      isDeleted: false,
     };
   });
-  persistWaypoints();
-  waypointListeners.forEach((fn) => fn(currentWaypoints));
+
+  allStoredWaypoints = [...updatedActive, ...preservedTombstones];
+  refreshActiveLists();
+  void persistLocalWaypoints(userId, allStoredWaypoints);
+  notifyWaypoints();
+  notifyTarget();
+  if (userId) {
+    void pushPendingWaypoints(userId);
+  }
 }
 
 export function addWaypoint(
-  wp: Omit<WaypointItem, 'id' | 'createdAt' | 'updatedAt' | 'syncStatus' | 'userId' | 'latitude' | 'longitude'> & {
+  wp: Omit<
+    WaypointItem,
+    'id' | 'createdAt' | 'updatedAt' | 'syncStatus' | 'userId' | 'latitude' | 'longitude'
+  > & {
     latitude?: number;
     longitude?: number;
   }
 ): WaypointItem {
   const now = new Date().toISOString();
+  const userId = AuthStore.getUserId() || '';
   const lat = wp.latitude ?? dmmToDecimal(wp.latDeg, wp.latMin, wp.latDir);
   const lon = wp.longitude ?? dmmToDecimal(wp.lonDeg, wp.lonMin, wp.lonDir);
 
   const item: WaypointItem = {
     ...wp,
-    id: `wp_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
-    userId: AuthStore.getPhone() || 'default_captain',
+    id: Crypto.randomUUID(),
+    userId,
     latitude: lat,
     longitude: lon,
     createdAt: now,
     updatedAt: now,
-    syncStatus: 'local',
+    syncStatus: 'pending',
+    isDeleted: false,
   };
 
-  currentWaypoints = [item, ...currentWaypoints];
-  persistWaypoints();
-  waypointListeners.forEach((fn) => fn(currentWaypoints));
+  allStoredWaypoints = [item, ...allStoredWaypoints];
+  refreshActiveLists();
+  void persistLocalWaypoints(userId || null, allStoredWaypoints);
+  notifyWaypoints();
+  if (userId) {
+    void pushPendingWaypoints(userId);
+  }
+
   return item;
 }
 
 export function updateWaypoint(id: string, partial: Partial<WaypointItem>): boolean {
-  let found = false;
-  currentWaypoints = currentWaypoints.map((wp) => {
-    if (wp.id === id) {
-      found = true;
-      const updated = {
+  const userId = AuthStore.getUserId();
+  let updatedItem: WaypointItem | null = null;
+
+  allStoredWaypoints = allStoredWaypoints.map((wp) => {
+    if (wp.id === id && !wp.isDeleted) {
+      const next: WaypointItem = {
         ...wp,
         ...partial,
         updatedAt: new Date().toISOString(),
-        syncStatus: 'pending' as const,
+        syncStatus: 'pending',
       };
       if (partial.latDeg || partial.latMin || partial.latDir) {
-        updated.latitude = dmmToDecimal(updated.latDeg, updated.latMin, updated.latDir);
+        next.latitude = dmmToDecimal(next.latDeg, next.latMin, next.latDir);
       }
       if (partial.lonDeg || partial.lonMin || partial.lonDir) {
-        updated.longitude = dmmToDecimal(updated.lonDeg, updated.lonMin, updated.lonDir);
+        next.longitude = dmmToDecimal(next.lonDeg, next.lonMin, next.lonDir);
       }
-      return updated;
+      updatedItem = next;
+      return next;
     }
     return wp;
   });
 
-  if (found) {
-    persistWaypoints();
-    waypointListeners.forEach((fn) => fn(currentWaypoints));
-  }
-  return found;
-}
-
-export function deleteWaypoint(id: string): boolean {
-  const initialLen = currentWaypoints.length;
-  currentWaypoints = currentWaypoints.filter((wp) => wp.id !== id);
-  if (currentWaypoints.length !== initialLen) {
-    persistWaypoints();
-    waypointListeners.forEach((fn) => fn(currentWaypoints));
-    if (activeTargetWaypoint?.id === id) {
-      setActiveTarget(null);
+  if (updatedItem) {
+    refreshActiveLists();
+    void persistLocalWaypoints(userId, allStoredWaypoints);
+    notifyWaypoints();
+    notifyTarget();
+    if (userId) {
+      void pushPendingWaypoints(userId);
     }
     return true;
   }
   return false;
+}
+
+export function deleteWaypoint(id: string): boolean {
+  const userId = AuthStore.getUserId();
+  const target = allStoredWaypoints.find((wp) => wp.id === id && !wp.isDeleted);
+  if (!target) return false;
+
+  const now = new Date().toISOString();
+  allStoredWaypoints = allStoredWaypoints.map((wp) =>
+    wp.id === id
+      ? {
+          ...wp,
+          isDeleted: true,
+          isActiveTarget: false,
+          updatedAt: now,
+          syncStatus: 'pending' as const,
+        }
+      : wp
+  );
+
+  refreshActiveLists();
+  void persistLocalWaypoints(userId, allStoredWaypoints);
+  notifyWaypoints();
+  notifyTarget();
+
+  if (userId) {
+    void pushPendingWaypoints(userId);
+  }
+
+  return true;
+}
+
+export function clearAllWaypoints(): void {
+  const userId = AuthStore.getUserId();
+  const now = new Date().toISOString();
+
+  allStoredWaypoints = allStoredWaypoints.map((wp) => ({
+    ...wp,
+    isDeleted: true,
+    isActiveTarget: false,
+    updatedAt: wp.isDeleted ? wp.updatedAt : now,
+    syncStatus: 'pending' as const,
+  }));
+  pendingClearAllAt = now;
+
+  refreshActiveLists();
+  void persistLocalWaypoints(userId, allStoredWaypoints);
+  void persistClearMarker(userId, now);
+  notifyWaypoints();
+  notifyTarget();
+
+  if (userId) {
+    void pushPendingWaypoints(userId);
+  }
 }
 
 export function subscribeWaypoints(fn: (list: WaypointItem[]) => void): () => void {
@@ -394,16 +543,37 @@ export function subscribeWaypoints(fn: (list: WaypointItem[]) => void): () => vo
   };
 }
 
-let activeTargetWaypoint: WaypointItem | null = currentWaypoints[0] || null;
-const targetListeners = new Set<(target: WaypointItem | null) => void>();
-
 export function getActiveTarget(): WaypointItem | null {
   return activeTargetWaypoint;
 }
 
 export function setActiveTarget(wp: WaypointItem | null) {
-  activeTargetWaypoint = wp;
-  targetListeners.forEach((fn) => fn(wp));
+  const userId = AuthStore.getUserId();
+  const now = new Date().toISOString();
+  const nextTargetId = wp ? wp.id : null;
+
+  allStoredWaypoints = allStoredWaypoints.map((item) => {
+    if (item.isDeleted) return item;
+    const shouldBeActive = nextTargetId !== null && item.id === nextTargetId;
+    if (Boolean(item.isActiveTarget) !== shouldBeActive) {
+      return {
+        ...item,
+        isActiveTarget: shouldBeActive,
+        updatedAt: now,
+        syncStatus: 'pending' as const,
+      };
+    }
+    return item;
+  });
+
+  refreshActiveLists();
+  void persistLocalWaypoints(userId, allStoredWaypoints);
+  notifyWaypoints();
+  notifyTarget();
+
+  if (userId) {
+    void pushPendingWaypoints(userId);
+  }
 }
 
 export function subscribeActiveTarget(fn: (target: WaypointItem | null) => void): () => void {
@@ -413,11 +583,11 @@ export function subscribeActiveTarget(fn: (target: WaypointItem | null) => void)
   };
 }
 
-// Cloud Database Ready Export Payload
 export function exportWaypointsForCloudSync(): WaypointItem[] {
+  const userId = AuthStore.getUserId() || '';
   return currentWaypoints.map((wp) => ({
     ...wp,
-    userId: AuthStore.getPhone() || wp.userId,
+    userId: userId || wp.userId,
     updatedAt: new Date().toISOString(),
   }));
 }

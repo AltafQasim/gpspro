@@ -31,7 +31,7 @@ import {
   MARINE_PORTS_DATABASE,
   MarinePortInfo,
 } from '@/services/marineData';
-import { SettingsStore, SpeechLanguage, VesselProfile } from '@/services/settingsStore';
+import { SettingsStore, SpeechLanguage } from '@/services/settingsStore';
 import { SubscriptionStore } from '@/services/subscriptionStore';
 
 export default function MarineHomeScreen() {
@@ -49,29 +49,32 @@ export default function MarineHomeScreen() {
   // Paywall & Subscription Lockout State
   const [subState, setSubState] = useState(() => SubscriptionStore.getState());
   const [isAccessAllowed, setIsAccessAllowed] = useState<boolean>(() => SubscriptionStore.isAccessAllowed());
-  const [premiumModalVisible, setPremiumModalVisible] = useState<boolean>(() => !SubscriptionStore.isAccessAllowed());
+  const [premiumModalVisible, setPremiumModalVisible] = useState<boolean>(false);
 
   // Auth & Captain Profile state
   const [isLoggedIn, setIsLoggedIn] = useState<boolean>(AuthStore.isLoggedIn());
+  const [userEmail, setUserEmail] = useState<string | null>(AuthStore.getEmail());
   const [userPhone, setUserPhone] = useState<string | null>(AuthStore.getPhone());
   const [userName, setUserName] = useState<string>(() => AuthStore.getUserName());
   const [showProfileModal, setShowProfileModal] = useState<boolean>(false);
   const [appLanguage, setAppLanguage] = useState<SpeechLanguage>(() => SettingsStore.getSettings().ttsLang);
-  const [vesselProfile, setVesselProfile] = useState<VesselProfile>(() => SettingsStore.getSettings().profile);
 
   useEffect(() => {
+    const syncSubState = () => {
+      setSubState(SubscriptionStore.getState());
+      setIsAccessAllowed(SubscriptionStore.isAccessAllowed());
+    };
+
+    syncSubState();
     const unsubAuth = AuthStore.subscribe((auth) => {
       setIsLoggedIn(auth.isLoggedIn);
+      setUserEmail(auth.email);
       setUserPhone(auth.phoneNumber);
-      setUserName(auth.userName || 'Captain Sagar');
+      setUserName(auth.userName || auth.email?.split('@')[0] || 'Captain');
+      syncSubState();
     });
-    const unsubSub = SubscriptionStore.subscribe((sub) => {
-      setSubState(sub);
-      const allowed = SubscriptionStore.isAccessAllowed();
-      setIsAccessAllowed(allowed);
-      if (!allowed) {
-        setPremiumModalVisible(true);
-      }
+    const unsubSub = SubscriptionStore.subscribe(() => {
+      syncSubState();
     });
     return () => {
       unsubAuth();
@@ -158,7 +161,6 @@ export default function MarineHomeScreen() {
     const unsubSettings = SettingsStore.subscribe((s) => {
       setNightMode(SettingsStore.isNightMode());
       setAppLanguage(s.ttsLang);
-      setVesselProfile(s.profile);
       if (s.selectedPortId && s.selectedPortId !== selectedPortId) {
         setSelectedPortId(s.selectedPortId);
       }
@@ -201,7 +203,7 @@ export default function MarineHomeScreen() {
           const satData = DeviceStatusService.calculateSatellites(
             telemetry.latitude,
             telemetry.longitude,
-            telemetry.accuracy
+            telemetry.accuracy ?? 5
           );
           setSatellites(satData.satellites);
           setUsedSatellites(satData.usedCount);
@@ -446,14 +448,14 @@ export default function MarineHomeScreen() {
 
       {/* Luxury Upgrade to Premium Modal - Full Screen Hard Locked if trial expired */}
       <PremiumUpgradeModal
-        visible={premiumModalVisible || !isAccessAllowed}
+        visible={premiumModalVisible || (isLoggedIn && !isAccessAllowed)}
         onClose={() => {
           if (isAccessAllowed) {
             setPremiumModalVisible(false);
           }
         }}
         nightMode={nightMode}
-        isLocked={!isAccessAllowed}
+        isLocked={isLoggedIn && !isAccessAllowed}
       />
 
       {/* Interactive Feature Modal / Bottom Sheet */}
@@ -757,9 +759,11 @@ export default function MarineHomeScreen() {
                   />
                 </View>
 
-                {/* Mobile Number (Read-only verified) */}
+                {/* Account Identity (Google / Phone) */}
                 <View style={styles.settingsInputGroup}>
-                  <Text style={[styles.settingsInputLabel, { color: nightMode ? '#94A3B8' : '#64748B' }]}>Registered Mobile Number</Text>
+                  <Text style={[styles.settingsInputLabel, { color: nightMode ? '#94A3B8' : '#64748B' }]}>
+                    {userPhone ? 'Registered Mobile Number' : 'Registered Google Account'}
+                  </Text>
                   <View
                     style={[
                       styles.settingsTextInput,
@@ -772,8 +776,10 @@ export default function MarineHomeScreen() {
                         justifyContent: 'space-between',
                       },
                     ]}>
-                    <Text style={{ color: themeColors.headerText, fontWeight: '700', fontSize: 14 }}>
-                      🇮🇳 +91 {userPhone || '9876543210'}
+                    <Text
+                      numberOfLines={1}
+                      style={{ color: themeColors.headerText, fontWeight: '700', fontSize: 13, flex: 1, marginRight: 8 }}>
+                      {userPhone ? `+91 ${userPhone}` : userEmail || 'Not Signed In'}
                     </Text>
                     <View
                       style={{
@@ -782,7 +788,9 @@ export default function MarineHomeScreen() {
                         paddingVertical: 3,
                         borderRadius: 6,
                       }}>
-                      <Text style={{ color: '#FFFFFF', fontSize: 10, fontWeight: '800' }}>VERIFIED SMS</Text>
+                      <Text style={{ color: '#FFFFFF', fontSize: 10, fontWeight: '800' }}>
+                        {userPhone ? 'VERIFIED SMS' : 'GOOGLE'}
+                      </Text>
                     </View>
                   </View>
                 </View>
@@ -856,8 +864,9 @@ export default function MarineHomeScreen() {
                       activeOpacity={0.7}
                       onPress={() => {
                         setShowProfileModal(false);
-                        AuthStore.logout();
-                        router.replace('/login');
+                        void AuthStore.logout().then(() => {
+                          router.replace('/login');
+                        });
                       }}
                       style={[styles.settingsModalHalfBtn, { backgroundColor: '#EF4444' }]}>
                       <Text style={[styles.settingsModalBtnText, { color: '#FFFFFF' }]}>🚪 Sign Out</Text>
@@ -877,7 +886,7 @@ export default function MarineHomeScreen() {
                   <TouchableOpacity
                     activeOpacity={0.7}
                     onPress={() => {
-                      AuthStore.updateProfile(userName);
+                      void AuthStore.updateProfile(userName);
                       setShowProfileModal(false);
                     }}
                     style={[styles.settingsModalHalfBtn, { backgroundColor: nightMode ? '#0284C7' : '#0288D1' }]}>

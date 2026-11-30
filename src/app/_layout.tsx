@@ -1,22 +1,31 @@
 import { DarkTheme, DefaultTheme, Stack, ThemeProvider, useRouter, useSegments } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { View } from 'react-native';
 
 import { AnimatedSplashOverlay } from '@/components/animated-icon';
 import { AuthStore } from '@/services/authStore';
+import { OfflineSyncService } from '@/services/offlineSyncService';
 import { SettingsStore } from '@/services/settingsStore';
+import { SubscriptionStore } from '@/services/subscriptionStore';
+import { initWaypointsForUser } from '@/services/waypointStore';
 
 SplashScreen.preventAutoHideAsync();
 
 export default function RootLayout() {
   const [nightMode, setNightMode] = useState<boolean>(SettingsStore.isNightMode());
+  const [isInitialized, setIsInitialized] = useState<boolean>(AuthStore.isInitialized());
   const [isAuth, setIsAuth] = useState<boolean>(AuthStore.isLoggedIn());
+  const [userId, setUserId] = useState<string | null>(AuthStore.getUserId());
+  const hydratedUserIdRef = useRef<string | null | undefined>(undefined);
   const segments = useSegments();
   const router = useRouter();
 
-  // Subscribe to theme updates
+  useEffect(() => {
+    void AuthStore.init();
+  }, []);
+
   useEffect(() => {
     const unsubTheme = SettingsStore.subscribe(() => {
       setNightMode(SettingsStore.isNightMode());
@@ -24,16 +33,39 @@ export default function RootLayout() {
     return unsubTheme;
   }, []);
 
-  // Subscribe to auth state updates
   useEffect(() => {
-    const unsubAuth = AuthStore.subscribe((state) => {
+    const syncState = (state: ReturnType<typeof AuthStore.getAuth>) => {
+      setIsInitialized(state.isInitialized);
       setIsAuth(state.isLoggedIn);
-    });
+      setUserId(state.userId);
+    };
+
+    syncState(AuthStore.getAuth());
+    const unsubAuth = AuthStore.subscribe(syncState);
     return unsubAuth;
+  }, []);
+
+  // Hydrate or clear user-scoped stores whenever active user changes
+  useEffect(() => {
+    if (!isInitialized) return;
+    void SplashScreen.hideAsync().catch(() => undefined);
+
+    if (hydratedUserIdRef.current === userId) return;
+    hydratedUserIdRef.current = userId;
+
+    void SettingsStore.initForUser(userId);
+    void initWaypointsForUser(userId);
+    void SubscriptionStore.initForUser(userId);
+  }, [isInitialized, userId]);
+
+  // Auto-sync pending offline changes & verify single-device lock on foreground / reconnect
+  useEffect(() => {
+    return OfflineSyncService.startAutoSync();
   }, []);
 
   // Protected route enforcement
   useEffect(() => {
+    if (!isInitialized) return;
     const inAuthGroup = segments[0] === 'login';
 
     if (!isAuth && !inAuthGroup) {
@@ -41,7 +73,7 @@ export default function RootLayout() {
     } else if (isAuth && inAuthGroup) {
       router.replace('/');
     }
-  }, [isAuth, segments]);
+  }, [isInitialized, isAuth, segments, router]);
 
   const activeTheme = nightMode ? DarkTheme : DefaultTheme;
 

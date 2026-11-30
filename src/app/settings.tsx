@@ -1,7 +1,7 @@
 import { PremiumUpgradeModal } from '@/components/marine/PremiumUpgradeModal';
 import { BackButton } from '@/components/ui/back-button';
 import { AuthStore } from '@/services/authStore';
-import { GpsService } from '@/services/gpsService';
+import { OfflineSyncService } from '@/services/offlineSyncService';
 import {
   AppSettings,
   AppTheme,
@@ -12,7 +12,10 @@ import {
   UnitSystem,
 } from '@/services/settingsStore';
 import { SubscriptionStore } from '@/services/subscriptionStore';
-import { getWaypoints, setGlobalWaypoints } from '@/services/waypointStore';
+import {
+  clearAllWaypoints,
+  getWaypoints,
+} from '@/services/waypointStore';
 import { useRouter } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { useEffect, useState } from 'react';
@@ -45,15 +48,16 @@ export default function SettingsScreen() {
 
   // Captain Profile State (Logged-In User)
   const [captainName, setCaptainName] = useState<string>(() => AuthStore.getUserName());
-  const [authPhone, setAuthPhone] = useState<string>(() => AuthStore.getPhone() || '9876543210');
+  const [authEmail, setAuthEmail] = useState<string | null>(() => AuthStore.getEmail());
+  const [authPhone, setAuthPhone] = useState<string | null>(() => AuthStore.getPhone());
   const [subState, setSubState] = useState(() => SubscriptionStore.getState());
-  const [isEcoMode, setIsEcoMode] = useState<boolean>(() => GpsService.isEcoMode());
-  const [devFeedback, setDevFeedback] = useState<string | null>(null);
+  const [isEcoMode, setIsEcoMode] = useState<boolean>(() => SettingsStore.getSettings().ecoMode);
+  const [syncFeedback, setSyncFeedback] = useState<string | null>(null);
 
-  const triggerDevFeedback = (msg: string) => {
-    setDevFeedback(msg);
+  const triggerSyncFeedback = (msg: string) => {
+    setSyncFeedback(msg);
     setTimeout(() => {
-      setDevFeedback(null);
+      setSyncFeedback(null);
     }, 4000);
   };
 
@@ -62,10 +66,12 @@ export default function SettingsScreen() {
     const unsubSettings = SettingsStore.subscribe((newSettings) => {
       setSettings(newSettings);
       setIsNight(SettingsStore.isNightMode());
+      setIsEcoMode(newSettings.ecoMode);
     });
     const unsubAuth = AuthStore.subscribe((auth) => {
-      setCaptainName(auth.userName || 'Captain Sagar');
-      setAuthPhone(auth.phoneNumber || '9876543210');
+      setCaptainName(auth.userName || auth.email?.split('@')[0] || 'Captain');
+      setAuthEmail(auth.email);
+      setAuthPhone(auth.phoneNumber);
     });
     const unsubSub = SubscriptionStore.subscribe((sub) => {
       setSubState(sub);
@@ -85,12 +91,12 @@ export default function SettingsScreen() {
   // Toggle Sea Battery Saver
   const handleToggleEcoMode = (val: boolean) => {
     setIsEcoMode(val);
-    GpsService.setEcoMode(val);
+    SettingsStore.updateSettings({ ecoMode: val });
   };
 
   // Captain Profile Save
   const handleSaveCaptainProfile = () => {
-    AuthStore.updateProfile(captainName);
+    void AuthStore.updateProfile(captainName);
     setProfileModalVisible(false);
   };
 
@@ -103,30 +109,42 @@ export default function SettingsScreen() {
         text: 'Sign Out',
         style: 'destructive',
         onPress: () => {
-          AuthStore.logout();
-          router.replace('/login');
+          void AuthStore.logout().then(() => {
+            router.replace('/login');
+          });
         },
       },
     ]);
   };
 
-  // Backup & GPX Tools
+  // Cloud Sync & GPX Tools
   const handleBackupRestore = () => {
     Alert.alert(
-      'Backup & Restore ☁️',
-      'Choose a cloud or local storage backup action for your marine data:',
+      'Cloud Sync ☁️',
+      'Synchronize your waypoints, settings, and subscription with Supabase:',
       [
         {
-          text: 'Backup to Cloud Now',
+          text: 'Sync Now',
           onPress: () => {
-            const count = getWaypoints().length;
-            Alert.alert('Backup Complete ✅', `Backed up ${count} waypoints, boat tracks, and vessel settings.`);
-          },
-        },
-        {
-          text: 'Restore from Cloud',
-          onPress: () => {
-            Alert.alert('Data Synced 🔄', 'All waypoints and settings are up-to-date.');
+            const uid = AuthStore.getUserId();
+            if (!uid) {
+              Alert.alert('Sign In Required', 'Please sign in first.');
+              return;
+            }
+            void OfflineSyncService.syncAll().then((res) => {
+              const count = getWaypoints().length;
+              if (res.ok) {
+                Alert.alert(
+                  'Sync Complete ✅',
+                  `Synchronized ${count} waypoints, settings, profile, and subscription with Supabase.`
+                );
+              } else {
+                Alert.alert(
+                  'Offline / Pending Sync 📶',
+                  `No network right now. ${res.pendingCount} local change(s) are safely saved on your phone and will sync automatically when signal returns.`
+                );
+              }
+            });
           },
         },
         { text: 'Cancel', style: 'cancel' },
@@ -201,7 +219,7 @@ export default function SettingsScreen() {
           text: 'Clear All Waypoints',
           style: 'destructive',
           onPress: () => {
-            setGlobalWaypoints([]);
+            clearAllWaypoints();
             Alert.alert('Database Cleared 🗑️', 'Waypoint list is now empty.');
           },
         },
@@ -234,7 +252,7 @@ export default function SettingsScreen() {
           text: 'Delete Everything',
           style: 'destructive',
           onPress: () => {
-            setGlobalWaypoints([]);
+            clearAllWaypoints();
             Alert.alert('Deleted', 'All waypoints have been deleted.');
           },
         },
@@ -331,8 +349,8 @@ export default function SettingsScreen() {
                 </Text>
               </View>
             </View>
-            <Text style={[styles.vesselSub, { color: colors.textSecondary }]}>
-              Mobile: +91 {authPhone} • Tap to view profile & sign out
+            <Text style={[styles.vesselSub, { color: colors.textSecondary }]} numberOfLines={1}>
+              {authPhone ? `+91 ${authPhone}` : authEmail || 'Signed in'} • Tap to view profile & sign out
             </Text>
           </View>
           <Text style={[styles.profileArrow, { color: colors.textSecondary }]}>›</Text>
@@ -650,30 +668,29 @@ export default function SettingsScreen() {
           </TouchableOpacity>
         </View>
 
-        {/* 6. Developer Option & Subscription Testing Lab */}
+        {/* 6. Subscription & Cloud Sync Status */}
         <View style={styles.sectionHeaderRow}>
           <Text style={[styles.sectionTitle, { color: colors.accentCyan }]}>
-            🛠️ DEVELOPER OPTION & SUBSCRIPTION LAB
+            👑 SUBSCRIPTION & DEVICE LOCK STATUS
           </Text>
         </View>
 
-        <View style={[styles.devLabCard, { backgroundColor: colors.cardBg, borderColor: isNight ? '#0284C7' : '#0284C7' }]}>
+        <View style={[styles.devLabCard, { backgroundColor: colors.cardBg, borderColor: '#0284C7' }]}>
           <View style={styles.devLabHeader}>
-            <Text style={styles.devLabEmoji}>🧪</Text>
+            <Text style={styles.devLabEmoji}>🛡️</Text>
             <View style={{ flex: 1 }}>
               <Text style={[styles.devLabTitle, { color: colors.textPrimary }]}>
-                Subscription & Expiry Testing Console
+                Live Subscription & 1-Device Sync
               </Text>
               <Text style={[styles.devLabSubtitle, { color: colors.textSecondary }]}>
-                Switch plans, simulate expiry, test lockout & verify payment flows.
+                Verified from Supabase cloud. Active on this device only.
               </Text>
             </View>
           </View>
 
-          {/* Feedback Toast */}
-          {devFeedback && (
+          {syncFeedback && (
             <View style={styles.devToast}>
-              <Text style={styles.devToastText}>⚡ {devFeedback}</Text>
+              <Text style={styles.devToastText}>⚡ {syncFeedback}</Text>
             </View>
           )}
 
@@ -743,27 +760,10 @@ export default function SettingsScreen() {
               </Text>
             </View>
 
-            {/* Visual Progress Bar */}
-            <View style={[styles.devProgressTrack, { backgroundColor: isNight ? '#1E293B' : '#E2E8F0' }]}>
-              <View
-                style={[
-                  styles.devProgressFill,
-                  {
-                    width: subState.isSubscribed ? '85%' : subState.isTrialExpired ? '100%' : '50%',
-                    backgroundColor: subState.isSubscribed
-                      ? '#10B981'
-                      : subState.isTrialExpired
-                      ? '#EF4444'
-                      : '#0284C7',
-                  },
-                ]}
-              />
-            </View>
-
             {subState.lastTransaction && (
               <View style={[styles.devTxBox, { backgroundColor: isNight ? '#0F1A30' : '#FFFFFF', borderColor: isNight ? '#1E2D4A' : '#E2E8F0' }]}>
                 <Text style={[styles.devTxTitle, { color: colors.textSecondary }]}>
-                  Last Simulated Transaction:
+                  Last Transaction:
                 </Text>
                 <Text
                   style={[
@@ -781,87 +781,16 @@ export default function SettingsScreen() {
             )}
           </View>
 
-          {/* Quick Simulation Buttons Grid */}
-          <Text style={[styles.devGridLabel, { color: colors.textPrimary }]}>
-            QUICK TEST SWITCHES:
-          </Text>
-
           <View style={styles.devBtnGrid}>
             <TouchableOpacity
               activeOpacity={0.75}
               onPress={() => {
-                SubscriptionStore.resetTrial();
-                triggerDevFeedback('Reset state: 7-Day Free Trial Active');
-                setPremiumModalVisible(true);
+                void SubscriptionStore.syncFromServer().then(() => {
+                  triggerSyncFeedback('Subscription synced with Supabase cloud.');
+                });
               }}
               style={[styles.devActionBtn, { backgroundColor: '#0284C7' }]}>
-              <Text style={styles.devActionBtnText}>🛡️ Set 7-Day Trial</Text>
-            </TouchableOpacity>
-
-            <TouchableOpacity
-              activeOpacity={0.75}
-              onPress={() => {
-                SubscriptionStore.setTrialDaysForTesting(1);
-                triggerDevFeedback('Set trial to 1 day remaining');
-                setPremiumModalVisible(true);
-              }}
-              style={[styles.devActionBtn, { backgroundColor: '#D97706' }]}>
-              <Text style={styles.devActionBtnText}>⏳ Set 1-Day Trial</Text>
-            </TouchableOpacity>
-
-            <TouchableOpacity
-              activeOpacity={0.75}
-              onPress={() => {
-                SubscriptionStore.expireTrialForTesting();
-                triggerDevFeedback('Trial expired! Hard paywall locked.');
-                setPremiumModalVisible(true);
-              }}
-              style={[styles.devActionBtn, { backgroundColor: '#DC2626' }]}>
-              <Text style={styles.devActionBtnText}>🔒 Trigger Trial Expired</Text>
-            </TouchableOpacity>
-
-            <TouchableOpacity
-              activeOpacity={0.75}
-              onPress={() => {
-                SubscriptionStore.activateSubscription('yearly');
-                triggerDevFeedback('Activated Yearly Pro Pass (365 Days)');
-                setPremiumModalVisible(true);
-              }}
-              style={[styles.devActionBtn, { backgroundColor: '#10B981' }]}>
-              <Text style={styles.devActionBtnText}>👑 Set Yearly Pro</Text>
-            </TouchableOpacity>
-
-            <TouchableOpacity
-              activeOpacity={0.75}
-              onPress={() => {
-                SubscriptionStore.activateSubscription('monthly');
-                triggerDevFeedback('Activated Monthly Pass (30 Days)');
-                setPremiumModalVisible(true);
-              }}
-              style={[styles.devActionBtn, { backgroundColor: '#6366F1' }]}>
-              <Text style={styles.devActionBtnText}>🐟 Set Monthly Pass</Text>
-            </TouchableOpacity>
-
-            <TouchableOpacity
-              activeOpacity={0.75}
-              onPress={() => {
-                SubscriptionStore.activateSubscription('lifetime');
-                triggerDevFeedback('Activated Lifetime Skipper Pass');
-                setPremiumModalVisible(true);
-              }}
-              style={[styles.devActionBtn, { backgroundColor: '#059669' }]}>
-              <Text style={styles.devActionBtnText}>⚓ Set Lifetime Pass</Text>
-            </TouchableOpacity>
-
-            <TouchableOpacity
-              activeOpacity={0.75}
-              onPress={() => {
-                SubscriptionStore.expirePlanForTesting();
-                triggerDevFeedback('Set Paid Plan as Expired');
-                setPremiumModalVisible(true);
-              }}
-              style={[styles.devActionBtn, { backgroundColor: '#7F1D1D' }]}>
-              <Text style={styles.devActionBtnText}>📅 Force Plan Expired</Text>
+              <Text style={styles.devActionBtnText}>🔄 Sync Subscription</Text>
             </TouchableOpacity>
 
             <TouchableOpacity
@@ -870,7 +799,7 @@ export default function SettingsScreen() {
                 setPremiumModalVisible(true);
               }}
               style={[styles.devActionBtn, { backgroundColor: '#8B5CF6' }]}>
-              <Text style={styles.devActionBtnText}>💳 Launch Pro Modal</Text>
+              <Text style={styles.devActionBtnText}>💳 Manage / Upgrade Plan</Text>
             </TouchableOpacity>
           </View>
         </View>
@@ -1075,9 +1004,11 @@ export default function SettingsScreen() {
                   />
                 </View>
 
-                {/* Mobile Number (Read-only verified) */}
+                {/* Account Identity (Google / Phone) */}
                 <View style={styles.inputGroup}>
-                  <Text style={[styles.inputLabel, { color: colors.textSecondary }]}>Registered Mobile Number</Text>
+                  <Text style={[styles.inputLabel, { color: colors.textSecondary }]}>
+                    {authPhone ? 'Registered Mobile Number' : 'Registered Google Account'}
+                  </Text>
                   <View
                     style={[
                       styles.textInput,
@@ -1088,8 +1019,10 @@ export default function SettingsScreen() {
                         justifyContent: 'space-between',
                       },
                     ]}>
-                    <Text style={{ color: colors.textPrimary, fontWeight: '700', fontSize: 14 }}>
-                      🇮🇳 +91 {authPhone}
+                    <Text
+                      numberOfLines={1}
+                      style={{ color: colors.textPrimary, fontWeight: '700', fontSize: 13, flex: 1, marginRight: 8 }}>
+                      {authPhone ? `+91 ${authPhone}` : authEmail || 'Not Signed In'}
                     </Text>
                     <View
                       style={{
@@ -1098,7 +1031,9 @@ export default function SettingsScreen() {
                         paddingVertical: 3,
                         borderRadius: 6,
                       }}>
-                      <Text style={{ color: '#FFFFFF', fontSize: 10, fontWeight: '800' }}>VERIFIED SMS</Text>
+                      <Text style={{ color: '#FFFFFF', fontSize: 10, fontWeight: '800' }}>
+                        {authPhone ? 'VERIFIED SMS' : 'GOOGLE'}
+                      </Text>
                     </View>
                   </View>
                 </View>

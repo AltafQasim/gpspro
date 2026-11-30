@@ -19,15 +19,18 @@ import { AuthStore } from '@/services/authStore';
 import { SettingsStore } from '@/services/settingsStore';
 import { VoiceService } from '@/services/voiceService';
 import {
-  INITIAL_WAYPOINTS,
   WaypointItem,
-  dmmToDecimal,
+  addWaypoint,
+  clearAllWaypoints,
+  deleteWaypoint,
   getActiveTarget,
   getWaypoints,
+  initWaypointsForUser,
   setActiveTarget,
   setGlobalWaypoints,
   subscribeActiveTarget,
   subscribeWaypoints,
+  updateWaypoint,
 } from '@/services/waypointStore';
 import { useRouter } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
@@ -77,10 +80,7 @@ export default function WaypointsScreen() {
   const router = useRouter();
 
   // State
-  const [waypoints, setWaypoints] = useState<WaypointItem[]>(() => {
-    const stored = getWaypoints();
-    return stored && stored.length > 0 ? stored : INITIAL_WAYPOINTS;
-  });
+  const [waypoints, setWaypoints] = useState<WaypointItem[]>(() => getWaypoints());
   const [activeTargetId, setActiveTargetId] = useState<string | null>(() => {
     const current = getActiveTarget();
     return current ? current.id : null;
@@ -185,13 +185,8 @@ export default function WaypointsScreen() {
   // Delete Handler with Web and Native support
   const handleDelete = (item: WaypointItem) => {
     const confirmDelete = () => {
-      setWaypoints((prev) => {
-        const updated = prev.filter((wp) => wp.id !== item.id);
-        setGlobalWaypoints(updated);
-        return updated;
-      });
+      deleteWaypoint(item.id);
       if (activeTargetId === item.id) {
-        setActiveTarget(null);
         setActiveTargetId(null);
       }
     };
@@ -312,41 +307,20 @@ export default function WaypointsScreen() {
       return;
     }
 
-    const calculatedLat = dmmToDecimal(formLatDeg.trim(), formLatMin.trim(), formLatDir);
-    const calculatedLon = dmmToDecimal(formLonDeg.trim(), formLonMin.trim(), formLonDir);
-    const currentUserId = AuthStore.getPhone() || 'captain';
-    const nowIso = new Date().toISOString();
-
     if (isEditing && editingId) {
-      // Update
-      const updated = waypoints.map((wp) =>
-        wp.id === editingId
-          ? {
-            ...wp,
-            name: formName.trim(),
-            latitude: calculatedLat,
-            longitude: calculatedLon,
-            latDeg: formLatDeg.trim(),
-            latMin: formLatMin.trim(),
-            latDir: formLatDir,
-            lonDeg: formLonDeg.trim(),
-            lonMin: formLonMin.trim(),
-            lonDir: formLonDir,
-            icon: formIcon,
-            updatedAt: nowIso,
-            syncStatus: 'pending' as const,
-          }
-          : wp
-      );
-      updateWaypointsList(updated);
-    } else {
-      // Create
-      const newWp: WaypointItem = {
-        id: `wp_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
-        userId: currentUserId,
+      updateWaypoint(editingId, {
         name: formName.trim(),
-        latitude: calculatedLat,
-        longitude: calculatedLon,
+        latDeg: formLatDeg.trim(),
+        latMin: formLatMin.trim(),
+        latDir: formLatDir,
+        lonDeg: formLonDeg.trim(),
+        lonMin: formLonMin.trim(),
+        lonDir: formLonDir,
+        icon: formIcon,
+      });
+    } else {
+      addWaypoint({
+        name: formName.trim(),
         latDeg: formLatDeg.trim(),
         latMin: formLatMin.trim(),
         latDir: formLatDir,
@@ -356,12 +330,7 @@ export default function WaypointsScreen() {
         icon: formIcon,
         distance: '0.00 Mi',
         bearing: '000°',
-        createdAt: nowIso,
-        updatedAt: nowIso,
-        syncStatus: 'local',
-      };
-      const updated = [newWp, ...waypoints];
-      updateWaypointsList(updated);
+      });
     }
 
     // Modal closes smoothly without interrupting popup alerts
@@ -437,7 +406,10 @@ export default function WaypointsScreen() {
       const sorted = [...waypoints].sort((a, b) => parseFloat(a.distance) - parseFloat(b.distance));
       updateWaypointsList(sorted);
     } else {
-      updateWaypointsList(INITIAL_WAYPOINTS);
+      const sorted = [...waypoints].sort(
+        (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+      );
+      updateWaypointsList(sorted);
     }
     setSortDropdownVisible(false);
   };
@@ -467,75 +439,23 @@ export default function WaypointsScreen() {
     }
   };
 
-  // 2. Import Sample Marine Spots
-  const handleImportSampleSpots = () => {
+  // 2. Sync Waypoints from Supabase Cloud
+  const handleCloudSync = async () => {
     setMoreMenuVisible(false);
-    const sampleSpots: WaypointItem[] = [
-      {
-        id: `wp-${Date.now()}-1`,
-        name: 'Veraval Deep Coral Reef',
-        latDeg: '20',
-        latMin: '48.120',
-        latDir: 'N',
-        lonDeg: '70',
-        lonMin: '22.450',
-        lonDir: 'E',
-        icon: '🪨',
-        distance: '3.40 Mi',
-        bearing: '215°',
-        createdAt: new Date().toISOString().split('T')[0],
-      },
-      {
-        id: `wp-${Date.now()}-2`,
-        name: 'Porbandar Fish Catch Point #9',
-        latDeg: '21',
-        latMin: '38.640',
-        latDir: 'N',
-        lonDeg: '69',
-        lonMin: '35.120',
-        lonDir: 'E',
-        icon: '🐟',
-        distance: '5.20 Mi',
-        bearing: '310°',
-        createdAt: new Date().toISOString().split('T')[0],
-      },
-      {
-        id: `wp-${Date.now()}-3`,
-        name: 'Diu Harbor Safe Anchorage',
-        latDeg: '20',
-        latMin: '42.910',
-        latDir: 'N',
-        lonDeg: '70',
-        lonMin: '59.300',
-        lonDir: 'E',
-        icon: '⚓',
-        distance: '1.45 Mi',
-        bearing: '095°',
-        createdAt: new Date().toISOString().split('T')[0],
-      },
-    ];
-
-    const updated = [...sampleSpots, ...waypoints];
-    updateWaypointsList(updated);
-    Alert.alert(
-      'Imported Successfully 📥',
-      `Added 3 verified marine fishing spots to your waypoints list.`
-    );
+    const uid = AuthStore.getUserId();
+    if (!uid) {
+      Alert.alert('Sign In Required', 'Please sign in to sync waypoints with the cloud.');
+      return;
+    }
+    await initWaypointsForUser(uid);
+    Alert.alert('Cloud Synced ☁️', `Synchronized ${getWaypoints().length} waypoints with Supabase.`);
   };
 
-  // 3. Reset / Restore Default Waypoints
-  const handleRestoreDefaults = () => {
-    setMoreMenuVisible(false);
-    updateWaypointsList(INITIAL_WAYPOINTS);
-    Alert.alert('Reset Complete ⚓', 'Waypoints restored to default marine fishing list.');
-  };
-
-  // 4. Delete All Waypoints
+  // 3. Delete All Waypoints
   const handleDeleteAll = () => {
     setMoreMenuVisible(false);
     const executeClear = () => {
-      updateWaypointsList([]);
-      setActiveTarget(null);
+      clearAllWaypoints();
       setActiveTargetId(null);
       Alert.alert('Cleared 🗑️', 'All waypoints have been removed.');
     };
@@ -844,34 +764,18 @@ export default function WaypointsScreen() {
                   </View>
                 </TouchableOpacity>
 
-                {/* Option 2: Import Marine Fishing Spots */}
+                {/* Option 2: Sync from Cloud */}
                 <TouchableOpacity
                   activeOpacity={0.7}
-                  onPress={handleImportSampleSpots}
+                  onPress={handleCloudSync}
                   style={styles.moreMenuItem}>
                   <View style={[styles.moreMenuIconCircle, { backgroundColor: '#F0FDF4' }]}>
-                    <Text style={styles.moreItemEmoji}>📥</Text>
+                    <Text style={styles.moreItemEmoji}>☁️</Text>
                   </View>
                   <View style={styles.moreItemContent}>
-                    <Text style={styles.moreItemTitle}>Import Marine Fishing Spots</Text>
+                    <Text style={styles.moreItemTitle}>Sync with Cloud</Text>
                     <Text style={styles.moreItemSub}>
-                      Add verified coral reefs & offshore fishing grounds
-                    </Text>
-                  </View>
-                </TouchableOpacity>
-
-                {/* Option 3: Restore Default Waypoints */}
-                <TouchableOpacity
-                  activeOpacity={0.7}
-                  onPress={handleRestoreDefaults}
-                  style={styles.moreMenuItem}>
-                  <View style={[styles.moreMenuIconCircle, { backgroundColor: '#FFFBEB' }]}>
-                    <Text style={styles.moreItemEmoji}>🔄</Text>
-                  </View>
-                  <View style={styles.moreItemContent}>
-                    <Text style={styles.moreItemTitle}>Restore Default List</Text>
-                    <Text style={styles.moreItemSub}>
-                      Reset list back to initial 10 fishing waypoints
+                      Push pending spots & pull latest waypoints from Supabase
                     </Text>
                   </View>
                 </TouchableOpacity>
