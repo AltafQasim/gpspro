@@ -6,9 +6,11 @@ import { View } from 'react-native';
 
 import { AnimatedSplashOverlay } from '@/components/animated-icon';
 import { AuthStore } from '@/services/authStore';
+import { CatchLogStore } from '@/services/catchLogStore';
 import { OfflineSyncService } from '@/services/offlineSyncService';
 import { SettingsStore } from '@/services/settingsStore';
 import { SubscriptionStore } from '@/services/subscriptionStore';
+import { TrackStore } from '@/services/trackStore';
 import { initWaypointsForUser } from '@/services/waypointStore';
 
 SplashScreen.preventAutoHideAsync();
@@ -56,6 +58,8 @@ export default function RootLayout() {
     void SettingsStore.initForUser(userId);
     void initWaypointsForUser(userId);
     void SubscriptionStore.initForUser(userId);
+    void TrackStore.initForUser(userId);
+    void CatchLogStore.initForUser(userId);
   }, [isInitialized, userId]);
 
   // Auto-sync pending offline changes & verify single-device lock on foreground / reconnect
@@ -94,7 +98,6 @@ export default function RootLayout() {
           <Stack.Screen name="premium" />
           <Stack.Screen name="weather" />
           <Stack.Screen name="camera" />
-          <Stack.Screen name="explore" />
         </Stack>
         <AnimatedSplashOverlay />
       </View>

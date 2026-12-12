@@ -27,7 +27,7 @@ export interface AppSettings {
 export const DEFAULT_SETTINGS: AppSettings = {
   theme: 'system',
   unitSystem: 'mile',
-  ttsLang: 'English',
+  ttsLang: 'Gujarati',
   voiceAnnounce: true,
   posFormat: 'DMF',
   posDatum: 'WGS84',

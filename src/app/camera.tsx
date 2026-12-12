@@ -1,7 +1,12 @@
 import { BackButton } from '@/components/ui/back-button';
+import { AuthStore } from '@/services/authStore';
+import { CatchLogItem, CatchLogStore } from '@/services/catchLogStore';
+import { GpsService, LocationTelemetry } from '@/services/gpsService';
+import { MARINE_PORTS_DATABASE } from '@/services/marineData';
+import { SettingsStore } from '@/services/settingsStore';
 import { useRouter } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
-import { useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Alert,
   Modal,
@@ -14,17 +19,6 @@ import {
   View
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-
-interface CatchLogItem {
-  id: string;
-  species: string;
-  weightKg: number;
-  time: string;
-  coords: string;
-  depthMeters: number;
-  temp: number;
-  note: string;
-}
 
 const COMMON_SPECIES = [
   'Silver Pomfret (Paplet)',
@@ -40,60 +34,109 @@ const COMMON_SPECIES = [
 export default function MarineCameraScreen() {
   const router = useRouter();
 
-  // Coordinates & marine telemetry
-  const latStr = "N 20° 44.572'";
-  const lonStr = "E 71° 04.313'";
-  const currentDepth = 48;
-  const waterTemp = 27.4;
-  const currentTime = '08:15 PM';
+  const [selectedPortId, setSelectedPortId] = useState<string>(() => SettingsStore.getSelectedPortId());
+  const [vesselName, setVesselName] = useState<string>(() => AuthStore.getUserName() || 'Captain');
+  const [gpsTelemetry, setGpsTelemetry] = useState<LocationTelemetry | null>(() => GpsService.getLastTelemetry());
+  const [nowClock, setNowClock] = useState<Date>(() => new Date());
+  const [catches, setCatches] = useState<CatchLogItem[]>(() => CatchLogStore.getCatches());
 
-  // State
-  const [catches, setCatches] = useState<CatchLogItem[]>([
-    {
-      id: 'c-1',
-      species: 'Silver Pomfret (Paplet)',
-      weightKg: 42.5,
-      time: '06:30 PM',
-      coords: "N 20° 43.945', E 71° 04.794'",
-      depthMeters: 52,
-      temp: 27.2,
-      note: 'Net haul near deep reef #4',
-    },
-    {
-      id: 'c-2',
-      species: 'Surmai (Kingfish)',
-      weightKg: 18.0,
-      time: '04:15 PM',
-      coords: "N 20° 44.120', E 71° 03.880'",
-      depthMeters: 44,
-      temp: 27.5,
-      note: 'Trolling strike',
-    },
-  ]);
+  useEffect(() => {
+    void CatchLogStore.ensureInitialized();
+    const unsubCatches = CatchLogStore.subscribe((list) => setCatches(list));
+    const unsubSettings = SettingsStore.subscribe((s) => {
+      setSelectedPortId(s.selectedPortId);
+    });
+    const unsubAuth = AuthStore.subscribe((a) => {
+      setVesselName(a.userName || a.email?.split('@')[0] || 'Captain');
+    });
+
+    const setupGps = async () => {
+      const status = await GpsService.requestPermissions();
+      if (status === 'granted') {
+        await GpsService.startLocationTracking((loc) => {
+          setGpsTelemetry(loc);
+        });
+      }
+    };
+    void setupGps();
+
+    const clockTimer = setInterval(() => {
+      setNowClock(new Date());
+    }, 30000);
+
+    return () => {
+      unsubCatches();
+      unsubSettings();
+      unsubAuth();
+      clearInterval(clockTimer);
+      GpsService.stopLocationTracking();
+    };
+  }, []);
+
+  const activePort = useMemo(
+    () => MARINE_PORTS_DATABASE.find((p) => p.id === selectedPortId) || MARINE_PORTS_DATABASE[0],
+    [selectedPortId]
+  );
+
+  const activeLat = gpsTelemetry?.latitude ?? activePort.lat;
+  const activeLon = gpsTelemetry?.longitude ?? activePort.lon;
+  const formattedCoords = SettingsStore.formatCoordinates(activeLat, activeLon);
+  const latStr = formattedCoords.latFormatted;
+  const lonStr = formattedCoords.lonFormatted;
+  const waterTemp = activePort.weather.waterTemp;
+  const currentTime = nowClock.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 
   const [logModalVisible, setLogModalVisible] = useState<boolean>(false);
   const [selectedSpecies, setSelectedSpecies] = useState<string>('Silver Pomfret (Paplet)');
   const [weightInput, setWeightInput] = useState<string>('25');
-  const [noteInput, setNoteInput] = useState<string>('Good catch during flood tide');
+  const [depthInput, setDepthInput] = useState<string>('');
+  const [noteInput, setNoteInput] = useState<string>('');
 
   const handleCapturePhoto = () => {
+    setNowClock(new Date());
     setLogModalVisible(true);
   };
 
-  const handleSaveCatch = () => {
-    const newCatch: CatchLogItem = {
-      id: `c-${Date.now()}`,
+  const handleSaveCatch = async () => {
+    const parsedWeight = parseFloat(weightInput);
+    if (!Number.isFinite(parsedWeight) || parsedWeight <= 0) {
+      Alert.alert('Invalid Weight', 'Please enter estimated catch weight in kg (greater than 0).');
+      return;
+    }
+
+    const parsedDepth = parseFloat(depthInput);
+    const saved = await CatchLogStore.addCatch({
       species: selectedSpecies,
-      weightKg: parseFloat(weightInput) || 10,
-      time: currentTime,
+      weightKg: Number(parsedWeight.toFixed(1)),
+      time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      date: new Date().toISOString().split('T')[0],
       coords: `${latStr}, ${lonStr}`,
-      depthMeters: currentDepth,
+      latitude: activeLat,
+      longitude: activeLon,
+      portName: activePort.name,
+      depthMeters: Number.isFinite(parsedDepth) && parsedDepth > 0 ? Math.round(parsedDepth) : undefined,
       temp: waterTemp,
       note: noteInput.trim(),
-    };
-    setCatches([newCatch, ...catches]);
+    });
+
     setLogModalVisible(false);
-    Alert.alert('Geo-Stamped Catch Saved 🐟', `Logged ${newCatch.weightKg} kg of ${newCatch.species} at ${newCatch.coords}!`);
+    setDepthInput('');
+    setNoteInput('');
+    Alert.alert(
+      'Geo-Stamped Catch Saved 🐟',
+      `Logged ${saved.weightKg} kg of ${saved.species} at ${saved.coords}!`
+    );
+  };
+
+  const handleDeleteCatch = (item: CatchLogItem) => {
+    Alert.alert('Delete Catch Entry?', `Remove ${item.species} (${item.weightKg} kg)?`, [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Delete',
+        style: 'destructive',
+        onPress: () => void CatchLogStore.deleteCatch(item.id),
+      },
+    ]);
   };
 
   return (
@@ -112,16 +155,18 @@ export default function MarineCameraScreen() {
       </View>
 
       <ScrollView contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
-        {/* CAMERA VIEWFINDER SIMULATOR WITH LIVE GPS WATERMARK */}
+        {/* CAMERA VIEWFINDER WITH LIVE GPS WATERMARK */}
         <View style={styles.viewfinderBox}>
           {/* Top Marine Watermark Stamp */}
           <View style={styles.watermarkTop}>
-            <Text style={styles.watermarkTextBold}>⚓ SAGAR KRIPA • DIU HARBOR BASIN</Text>
+            <Text style={styles.watermarkTextBold}>
+              ⚓ {vesselName.toUpperCase()} • {activePort.name.toUpperCase()} ({gpsTelemetry ? 'LIVE GPS' : 'PORT REF'})
+            </Text>
             <Text style={styles.watermarkTextSub}>
               {latStr} • {lonStr}
             </Text>
             <Text style={styles.watermarkTextSub}>
-              DEPTH: {currentDepth}m • TEMP: {waterTemp}°C • {currentTime}
+              WATER TEMP: {waterTemp}°C • {currentTime}
             </Text>
           </View>
 
@@ -146,7 +191,7 @@ export default function MarineCameraScreen() {
 
         {/* LOGGED CATCHES SUMMARY */}
         <View style={styles.summaryBar}>
-          <Text style={styles.summaryTitle}>Today&apos;s Marine Catch Log</Text>
+          <Text style={styles.summaryTitle}>Marine Catch Log</Text>
           <Text style={styles.summaryTotal}>
             Total: {catches.reduce((acc, c) => acc + c.weightKg, 0).toFixed(1)} kg
           </Text>
@@ -154,28 +199,49 @@ export default function MarineCameraScreen() {
 
         {/* Catches List */}
         <View style={styles.catchListWrap}>
-          {catches.map((item) => (
-            <View key={item.id} style={styles.catchCard}>
-              <View style={styles.catchTopRow}>
-                <Text style={styles.catchSpeciesText}>🐟 {item.species}</Text>
-                <View style={styles.weightBadge}>
-                  <Text style={styles.weightBadgeText}>{item.weightKg} kg</Text>
-                </View>
-              </View>
-
-              <Text style={styles.catchCoordText}>📍 {item.coords}</Text>
-
-              <View style={styles.catchMetaRow}>
-                <Text style={styles.catchMetaText}>Depth: {item.depthMeters}m</Text>
-                <Text style={styles.catchMetaText}>•</Text>
-                <Text style={styles.catchMetaText}>Water: {item.temp}°C</Text>
-                <Text style={styles.catchMetaText}>•</Text>
-                <Text style={styles.catchMetaText}>Time: {item.time}</Text>
-              </View>
-
-              {item.note ? <Text style={styles.catchNoteText}>📝 &quot;{item.note}&quot;</Text> : null}
+          {catches.length === 0 ? (
+            <View style={[styles.catchCard, { alignItems: 'center', paddingVertical: 24 }]}>
+              <Text style={{ fontSize: 28, marginBottom: 6 }}>🐟</Text>
+              <Text style={[styles.catchSpeciesText, { textAlign: 'center' }]}>No catches logged yet</Text>
+              <Text style={[styles.catchMetaText, { textAlign: 'center', marginTop: 4 }]}>
+                Tap the shutter button above to record a catch with live GPS coordinates.
+              </Text>
             </View>
-          ))}
+          ) : (
+            catches.map((item) => (
+              <View key={item.id} style={styles.catchCard}>
+                <View style={styles.catchTopRow}>
+                  <Text style={styles.catchSpeciesText}>🐟 {item.species}</Text>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                    <View style={styles.weightBadge}>
+                      <Text style={styles.weightBadgeText}>{item.weightKg} kg</Text>
+                    </View>
+                    <TouchableOpacity onPress={() => handleDeleteCatch(item)} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+                      <Text style={{ fontSize: 14, color: '#F87171', fontWeight: '800' }}>✕</Text>
+                    </TouchableOpacity>
+                  </View>
+                </View>
+
+                <Text style={styles.catchCoordText}>📍 {item.coords}</Text>
+
+                <View style={styles.catchMetaRow}>
+                  {typeof item.depthMeters === 'number' ? (
+                    <>
+                      <Text style={styles.catchMetaText}>Depth: {item.depthMeters}m</Text>
+                      <Text style={styles.catchMetaText}>•</Text>
+                    </>
+                  ) : null}
+                  <Text style={styles.catchMetaText}>Water: {item.temp}°C</Text>
+                  <Text style={styles.catchMetaText}>•</Text>
+                  <Text style={styles.catchMetaText}>
+                    {item.date} • {item.time}
+                  </Text>
+                </View>
+
+                {item.note ? <Text style={styles.catchNoteText}>📝 &quot;{item.note}&quot;</Text> : null}
+              </View>
+            ))
+          )}
         </View>
       </ScrollView>
 
@@ -210,6 +276,16 @@ export default function MarineCameraScreen() {
                 style={styles.modalTextInput}
               />
 
+              {/* Depth Input (Optional) */}
+              <Text style={styles.inputTitle}>Sounding Depth in Meters (optional):</Text>
+              <TextInput
+                value={depthInput}
+                onChangeText={setDepthInput}
+                placeholder="e.g. 42"
+                keyboardType="numeric"
+                style={styles.modalTextInput}
+              />
+
               {/* Notes Input */}
               <Text style={styles.inputTitle}>Haul Notes:</Text>
               <TextInput
@@ -222,7 +298,7 @@ export default function MarineCameraScreen() {
               {/* Geo Stamp Coordinates preview */}
               <View style={styles.stampPreviewBox}>
                 <Text style={styles.stampPreviewText}>
-                  📍 Embedded GPS: {latStr}, {lonStr} • Depth: {currentDepth}m
+                  📍 Embedded GPS: {latStr}, {lonStr}
                 </Text>
               </View>
 

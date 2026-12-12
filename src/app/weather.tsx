@@ -8,7 +8,7 @@ import {
   MARINE_PORTS_DATABASE,
   MarinePortInfo,
 } from '@/services/marineData';
-import { SettingsStore } from '@/services/settingsStore';
+import { SettingsStore, SpeechLanguage } from '@/services/settingsStore';
 import { VoiceService } from '@/services/voiceService';
 import { useRouter } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
@@ -43,7 +43,7 @@ export default function SeaWeatherScreen() {
   const [selectedPortId, setSelectedPortId] = useState<string>(() => SettingsStore.getSelectedPortId());
   const [showPortModal, setShowPortModal] = useState<boolean>(false);
   const [showLangModal, setShowLangModal] = useState<boolean>(false);
-  const [speechLang, setSpeechLang] = useState<'Gujarati' | 'Hindi' | 'English'>('Gujarati');
+  const [speechLang, setSpeechLang] = useState<SpeechLanguage>(() => SettingsStore.getSettings().ttsLang);
   const [isSpeaking, setIsSpeaking] = useState<boolean>(false);
 
   // Live GPS Coordinates for computing real-time distance (km) to all ports
@@ -53,6 +53,7 @@ export default function SeaWeatherScreen() {
   useEffect(() => {
     const unsub = SettingsStore.subscribe((s) => {
       setIsNight(SettingsStore.isNightMode());
+      setSpeechLang(s.ttsLang);
       if (s.selectedPortId && s.selectedPortId !== selectedPortId) {
         setSelectedPortId(s.selectedPortId);
       }

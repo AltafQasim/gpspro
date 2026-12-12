@@ -1,7 +1,14 @@
+import { GpsService } from '@/services/gpsService';
+import { MARINE_PORTS_DATABASE } from '@/services/marineData';
+import { SettingsStore } from '@/services/settingsStore';
+import { TrackStore } from '@/services/trackStore';
+import { getWaypoints } from '@/services/waypointStore';
 import React from 'react';
 import {
   Modal,
+  Platform,
   ScrollView,
+  Share,
   StyleSheet,
   Text,
   TouchableOpacity,
@@ -49,62 +56,87 @@ export const FeatureModal: React.FC<FeatureModalProps> = ({
       border: '#E0E0E0',
     };
 
+  const settings = SettingsStore.getSettings();
+  const activePort =
+    MARINE_PORTS_DATABASE.find((p) => p.id === settings.selectedPortId) ||
+    MARINE_PORTS_DATABASE[0];
+  const liveGps = GpsService.getLastTelemetry();
+  const liveWaypoints = getWaypoints().slice(0, 3);
+  const liveTracks = TrackStore.getTracks();
+  const activeCoord = SettingsStore.formatCoordinates(
+    liveGps?.latitude ?? activePort.lat,
+    liveGps?.longitude ?? activePort.lon
+  );
+
+  const handleShareCoords = async () => {
+    const text = `${activeCoord.latFormatted}, ${activeCoord.lonFormatted}`;
+    if (Platform.OS === 'web' && typeof navigator !== 'undefined' && navigator.clipboard) {
+      await navigator.clipboard.writeText(text).catch(() => undefined);
+    } else {
+      await Share.share({ message: text }).catch(() => undefined);
+    }
+    onClose();
+  };
+
   const renderContent = () => {
     switch (featureId) {
-      case 'compass':
+      case 'compass': {
+        const headingDeg = GpsService.getLastHeading();
+        const sog = liveGps?.speedKnots ?? 0;
         return (
           <View style={styles.contentBox}>
             <View style={[styles.badge, { backgroundColor: '#E3F2FD' }]}>
-              <Text style={styles.badgeText}>HEADING: 142° SE (COURSE TO PORT)</Text>
+              <Text style={styles.badgeText}>HEADING: {Math.round(headingDeg)}° TRUE</Text>
             </View>
             <View style={styles.metricGrid}>
               <View style={[styles.metricCard, { backgroundColor: colors.card }]}>
-                <Text style={[styles.metricLabel, { color: colors.subtext }]}>True North</Text>
-                <Text style={[styles.metricValue, { color: colors.text }]}>142.4°</Text>
+                <Text style={[styles.metricLabel, { color: colors.subtext }]}>Compass Heading</Text>
+                <Text style={[styles.metricValue, { color: colors.text }]}>{Math.round(headingDeg)}°</Text>
               </View>
               <View style={[styles.metricCard, { backgroundColor: colors.card }]}>
-                <Text style={[styles.metricLabel, { color: colors.subtext }]}>Magnetic Var</Text>
-                <Text style={[styles.metricValue, { color: colors.text }]}>+0.8° E</Text>
+                <Text style={[styles.metricLabel, { color: colors.subtext }]}>Datum</Text>
+                <Text style={[styles.metricValue, { color: colors.text }]}>{settings.posDatum}</Text>
               </View>
               <View style={[styles.metricCard, { backgroundColor: colors.card }]}>
                 <Text style={[styles.metricLabel, { color: colors.subtext }]}>Speed (SOG)</Text>
-                <Text style={[styles.metricValue, { color: '#00C853' }]}>0.0 kn</Text>
+                <Text style={[styles.metricValue, { color: '#00C853' }]}>{sog.toFixed(1)} kn</Text>
               </View>
               <View style={[styles.metricCard, { backgroundColor: colors.card }]}>
-                <Text style={[styles.metricLabel, { color: colors.subtext }]}>Pitch / Roll</Text>
-                <Text style={[styles.metricValue, { color: colors.text }]}>+0.3° / -0.8°</Text>
+                <Text style={[styles.metricLabel, { color: colors.subtext }]}>GPS Accuracy</Text>
+                <Text style={[styles.metricValue, { color: colors.text }]}>
+                  {liveGps?.accuracy ? `±${Math.round(liveGps.accuracy)} m` : 'Waiting Fix'}
+                </Text>
               </View>
             </View>
           </View>
         );
+      }
 
       case 'waypoints':
         return (
           <View style={styles.contentBox}>
-            <Text style={[styles.sectionTitle, { color: colors.text }]}>Saved Fishing Marks (3 Active)</Text>
+            <Text style={[styles.sectionTitle, { color: colors.text }]}>
+              Saved Fishing Marks ({getWaypoints().length} Total)
+            </Text>
             <View style={styles.listWrap}>
-              <View style={[styles.listItem, { backgroundColor: colors.card }]}>
-                <Text style={styles.listIcon}>📍</Text>
-                <View style={styles.listInfo}>
-                  <Text style={[styles.listName, { color: colors.text }]}>Deep Coral Reef #4</Text>
-                  <Text style={[styles.listSub, { color: colors.subtext }]}>N 20° 43.120&apos;, E 71° 06.400&apos; • 2.1 nmi</Text>
-                </View>
-                <Text style={styles.targetBadge}>TARGET</Text>
-              </View>
-              <View style={[styles.listItem, { backgroundColor: colors.card }]}>
-                <Text style={styles.listIcon}>🦀</Text>
-                <View style={styles.listInfo}>
-                  <Text style={[styles.listName, { color: colors.text }]}>Crab / Lobster Cage Line</Text>
-                  <Text style={[styles.listSub, { color: colors.subtext }]}>N 20° 45.890&apos;, E 71° 02.150&apos; • 3.4 nmi</Text>
-                </View>
-              </View>
-              <View style={[styles.listItem, { backgroundColor: colors.card }]}>
-                <Text style={styles.listIcon}>⚓</Text>
-                <View style={styles.listInfo}>
-                  <Text style={[styles.listName, { color: colors.text }]}>Harbor Return Safe Anchorage</Text>
-                  <Text style={[styles.listSub, { color: colors.subtext }]}>N 20° 44.010&apos;, E 71° 00.220&apos; • 4.0 nmi</Text>
-                </View>
-              </View>
+              {liveWaypoints.length === 0 ? (
+                <Text style={[styles.descText, { color: colors.subtext }]}>
+                  No waypoints saved yet. Tap below to mark your current location.
+                </Text>
+              ) : (
+                liveWaypoints.map((wp) => (
+                  <View key={wp.id} style={[styles.listItem, { backgroundColor: colors.card }]}>
+                    <Text style={styles.listIcon}>{wp.icon || '📍'}</Text>
+                    <View style={styles.listInfo}>
+                      <Text style={[styles.listName, { color: colors.text }]}>{wp.name}</Text>
+                      <Text style={[styles.listSub, { color: colors.subtext }]}>
+                        {wp.latDir} {wp.latDeg}° {wp.latMin}&apos;, {wp.lonDir} {wp.lonDeg}° {wp.lonMin}&apos; • {wp.distance}
+                      </Text>
+                    </View>
+                    {wp.isActiveTarget ? <Text style={styles.targetBadge}>TARGET</Text> : null}
+                  </View>
+                ))
+              )}
             </View>
             <TouchableOpacity
               onPress={onMarkWaypoint}
@@ -118,22 +150,11 @@ export const FeatureModal: React.FC<FeatureModalProps> = ({
         return (
           <View style={styles.contentBox}>
             <View style={[styles.badge, { backgroundColor: '#EDE7F6' }]}>
-              <Text style={[styles.badgeText, { color: '#512DA8' }]}>NAUTICAL BATHYMETRIC CHARTS</Text>
+              <Text style={[styles.badgeText, { color: '#512DA8' }]}>NAUTICAL MARINE CHARTS</Text>
             </View>
             <Text style={[styles.descText, { color: colors.subtext }]}>
-              Offline marine navigation chart with 5m depth contours, restricted shipping lanes, and coastal bathymetry ready.
+              Slippy marine navigation chart with OpenStreetMap, Satellite, and Ocean Bathymetry layers.
             </Text>
-            <View style={styles.chipRow}>
-              <View style={[styles.featureChip, { backgroundColor: colors.card }]}>
-                <Text style={[styles.chipText, { color: colors.text }]}>Depth Soundings: Active</Text>
-              </View>
-              <View style={[styles.featureChip, { backgroundColor: colors.card }]}>
-                <Text style={[styles.chipText, { color: colors.text }]}>Coastline: High Res</Text>
-              </View>
-              <View style={[styles.featureChip, { backgroundColor: colors.card }]}>
-                <Text style={[styles.chipText, { color: colors.text }]}>GPS Overlay: Realtime</Text>
-              </View>
-            </View>
           </View>
         );
 
@@ -141,21 +162,20 @@ export const FeatureModal: React.FC<FeatureModalProps> = ({
         return (
           <View style={styles.contentBox}>
             <View style={[styles.badge, { backgroundColor: '#E0F2F1' }]}>
-              <Text style={[styles.badgeText, { color: '#00796B' }]}>TIDAL PHASE: EBB TIDE (WATER RECEDING)</Text>
+              <Text style={[styles.badgeText, { color: '#00796B' }]}>
+                {activePort.name.toUpperCase()} TIDE BASELINE
+              </Text>
             </View>
             <View style={styles.metricGrid}>
               <View style={[styles.metricCard, { backgroundColor: colors.card }]}>
-                <Text style={[styles.metricLabel, { color: colors.subtext }]}>Next High Tide</Text>
-                <Text style={[styles.metricValue, { color: '#00BFA5' }]}>04:30 PM (3.8 m)</Text>
+                <Text style={[styles.metricLabel, { color: colors.subtext }]}>High Spring Max</Text>
+                <Text style={[styles.metricValue, { color: '#00BFA5' }]}>{activePort.highSpringMax} m</Text>
               </View>
               <View style={[styles.metricCard, { backgroundColor: colors.card }]}>
-                <Text style={[styles.metricLabel, { color: colors.subtext }]}>Next Low Tide</Text>
-                <Text style={[styles.metricValue, { color: '#FF7043' }]}>10:15 PM (0.6 m)</Text>
+                <Text style={[styles.metricLabel, { color: colors.subtext }]}>Region</Text>
+                <Text style={[styles.metricValue, { color: colors.text }]}>{activePort.region}</Text>
               </View>
             </View>
-            <Text style={[styles.descText, { color: colors.subtext, marginTop: 10 }]}>
-              🎣 Peak fish feeding activity occurs during tidal flow change: next optimal window in 1 hr 45 min.
-            </Text>
           </View>
         );
 
@@ -164,19 +184,15 @@ export const FeatureModal: React.FC<FeatureModalProps> = ({
           <View style={styles.contentBox}>
             <View style={[styles.settingRow, { backgroundColor: colors.card }]}>
               <Text style={[styles.settingTitle, { color: colors.text }]}>GPS Datum</Text>
-              <Text style={[styles.settingVal, { color: '#2979FF' }]}>WGS 84 (Universal Marine)</Text>
+              <Text style={[styles.settingVal, { color: '#2979FF' }]}>{settings.posDatum}</Text>
             </View>
             <View style={[styles.settingRow, { backgroundColor: colors.card }]}>
               <Text style={[styles.settingTitle, { color: colors.text }]}>Coordinate Format</Text>
-              <Text style={[styles.settingVal, { color: '#2979FF' }]}>DD° MM.MMM&apos; (Nautical)</Text>
+              <Text style={[styles.settingVal, { color: '#2979FF' }]}>{settings.posFormat}</Text>
             </View>
             <View style={[styles.settingRow, { backgroundColor: colors.card }]}>
-              <Text style={[styles.settingTitle, { color: colors.text }]}>NMEA 0183 Output</Text>
-              <Text style={[styles.settingVal, { color: '#00C853' }]}>4800 Baud • ACTIVE</Text>
-            </View>
-            <View style={[styles.settingRow, { backgroundColor: colors.card }]}>
-              <Text style={[styles.settingTitle, { color: colors.text }]}>Speed Units</Text>
-              <Text style={[styles.settingVal, { color: '#2979FF' }]}>Knots (kn)</Text>
+              <Text style={[styles.settingTitle, { color: colors.text }]}>Units</Text>
+              <Text style={[styles.settingVal, { color: '#2979FF' }]}>{settings.units}</Text>
             </View>
           </View>
         );
@@ -185,68 +201,69 @@ export const FeatureModal: React.FC<FeatureModalProps> = ({
         return (
           <View style={styles.contentBox}>
             <View style={[styles.badge, { backgroundColor: '#E1F5FE' }]}>
-              <Text style={[styles.badgeText, { color: '#0288D1' }]}>SOLUNAR FISHING BITE INDEX: 88% (EXCELLENT)</Text>
+              <Text style={[styles.badgeText, { color: '#0288D1' }]}>
+                SOLUNAR & TITHI • {activePort.name.toUpperCase()}
+              </Text>
             </View>
-            <View style={styles.metricGrid}>
-              <View style={[styles.metricCard, { backgroundColor: colors.card }]}>
-                <Text style={[styles.metricLabel, { color: colors.subtext }]}>Major Feeding Window</Text>
-                <Text style={[styles.metricValue, { color: '#00C853' }]}>05:15 AM - 07:15 AM</Text>
-              </View>
-              <View style={[styles.metricCard, { backgroundColor: colors.card }]}>
-                <Text style={[styles.metricLabel, { color: colors.subtext }]}>Minor Feeding Window</Text>
-                <Text style={[styles.metricValue, { color: '#FFB300' }]}>11:30 AM - 12:45 PM</Text>
-              </View>
-            </View>
-            <Text style={[styles.descText, { color: colors.subtext, marginTop: 10 }]}>
-              🌙 Moon Phase: Waxing Crescent (28% Illumination) • Good light conditions for night netting.
+            <Text style={[styles.descText, { color: colors.subtext }]}>
+              {activePort.tideCharacteristics}
             </Text>
           </View>
         );
 
-      case 'track':
+      case 'track': {
+        const totalKm = liveTracks.reduce((sum, t) => sum + t.distanceKm, 0);
         return (
           <View style={styles.contentBox}>
             <View style={[styles.badge, { backgroundColor: '#FCE4EC' }]}>
-              <Text style={[styles.badgeText, { color: '#C2185B' }]}>CRUISE & TROLLING TRACK RECORDER</Text>
+              <Text style={[styles.badgeText, { color: '#C2185B' }]}>TRACK RECORDER LOGBOOK</Text>
             </View>
             <View style={styles.metricGrid}>
               <View style={[styles.metricCard, { backgroundColor: colors.card }]}>
-                <Text style={[styles.metricLabel, { color: colors.subtext }]}>Current Trip</Text>
-                <Text style={[styles.metricValue, { color: colors.text }]}>14.8 nmi</Text>
+                <Text style={[styles.metricLabel, { color: colors.subtext }]}>Saved Tracks</Text>
+                <Text style={[styles.metricValue, { color: colors.text }]}>{liveTracks.length}</Text>
               </View>
               <View style={[styles.metricCard, { backgroundColor: colors.card }]}>
-                <Text style={[styles.metricLabel, { color: colors.subtext }]}>Time at Sea</Text>
-                <Text style={[styles.metricValue, { color: colors.text }]}>3h 22m</Text>
+                <Text style={[styles.metricLabel, { color: colors.subtext }]}>Total Logged</Text>
+                <Text style={[styles.metricValue, { color: colors.text }]}>{totalKm.toFixed(1)} km</Text>
               </View>
             </View>
-            <TouchableOpacity style={[styles.primaryActionBtn, { backgroundColor: '#D81B60' }]}>
-              <Text style={styles.primaryActionText}>⏺ Start Recording Return Track</Text>
-            </TouchableOpacity>
           </View>
         );
+      }
 
       case 'weather':
         return (
           <View style={styles.contentBox}>
             <View style={[styles.badge, { backgroundColor: '#E3F2FD' }]}>
-              <Text style={[styles.badgeText, { color: '#1565C0' }]}>ARABIAN SEA REGION • SAFE TO SAIL</Text>
+              <Text style={[styles.badgeText, { color: '#1565C0' }]}>
+                {activePort.name.toUpperCase()} • {activePort.weather.safety}
+              </Text>
             </View>
             <View style={styles.metricGrid}>
               <View style={[styles.metricCard, { backgroundColor: colors.card }]}>
                 <Text style={[styles.metricLabel, { color: colors.subtext }]}>Wind Speed</Text>
-                <Text style={[styles.metricValue, { color: colors.text }]}>20 km/h NW (11 kn)</Text>
+                <Text style={[styles.metricValue, { color: colors.text }]}>
+                  {activePort.weather.windKnots} kn {activePort.weather.windDir}
+                </Text>
               </View>
               <View style={[styles.metricCard, { backgroundColor: colors.card }]}>
                 <Text style={[styles.metricLabel, { color: colors.subtext }]}>Wave Height</Text>
-                <Text style={[styles.metricValue, { color: '#00C853' }]}>1.1 m (Slight)</Text>
+                <Text style={[styles.metricValue, { color: '#00C853' }]}>
+                  {activePort.weather.waveMeters} m
+                </Text>
               </View>
               <View style={[styles.metricCard, { backgroundColor: colors.card }]}>
                 <Text style={[styles.metricLabel, { color: colors.subtext }]}>Water Temp</Text>
-                <Text style={[styles.metricValue, { color: colors.text }]}>27.4 °C</Text>
+                <Text style={[styles.metricValue, { color: colors.text }]}>
+                  {activePort.weather.waterTemp} °C
+                </Text>
               </View>
               <View style={[styles.metricCard, { backgroundColor: colors.card }]}>
                 <Text style={[styles.metricLabel, { color: colors.subtext }]}>Barometer</Text>
-                <Text style={[styles.metricValue, { color: colors.text }]}>1013 hPa</Text>
+                <Text style={[styles.metricValue, { color: colors.text }]}>
+                  {activePort.weather.pressure}
+                </Text>
               </View>
             </View>
           </View>
@@ -259,11 +276,8 @@ export const FeatureModal: React.FC<FeatureModalProps> = ({
               <Text style={[styles.badgeText, { color: '#EF6C00' }]}>GEO-STAMPED MARINE CATCH LOG</Text>
             </View>
             <Text style={[styles.descText, { color: colors.subtext }]}>
-              Capture photos of catch, fishing spots, and water conditions. Every photo automatically embeds exact GPS Coordinates, Water Depth, and Timestamp for your personal fishing log.
+              Record catches with live GPS coordinates, water temperature, depth, and notes saved locally.
             </Text>
-            <TouchableOpacity style={[styles.primaryActionBtn, { backgroundColor: '#673AB7' }]}>
-              <Text style={styles.primaryActionText}>📷 Open Marine Camera</Text>
-            </TouchableOpacity>
           </View>
         );
 
@@ -345,20 +359,22 @@ export const FeatureModal: React.FC<FeatureModalProps> = ({
           <View style={styles.contentBox}>
             <View style={[styles.badge, { backgroundColor: '#E8F5E9' }]}>
               <Text style={[styles.badgeText, { color: '#2E7D32' }]}>
-                DGPS 3D FIX LOCKED (3 METERS CEP)
+                {liveGps
+                  ? `GPS 3D FIX (${Math.round(liveGps.accuracy ?? 5)}M CEP)`
+                  : `PORT REFERENCE (${activePort.name.toUpperCase()})`}
               </Text>
             </View>
             <Text style={[styles.coordLarge, { color: colors.text }]}>
-              N 20° 44.572&apos;{'\n'}E 71° 04.313&apos;
+              {activeCoord.latFormatted}{'\n'}{activeCoord.lonFormatted}
             </Text>
             <Text style={[styles.descText, { color: colors.subtext }]}>
-              Veraval / Diu Coastline • Arabian Sea Fishing Basin
+              {activePort.name} • {activePort.region}
             </Text>
             <View style={styles.buttonRow}>
               <TouchableOpacity
-                onPress={onClose}
+                onPress={handleShareCoords}
                 style={[styles.primaryActionBtn, { flex: 1, backgroundColor: '#00C853' }]}>
-                <Text style={styles.primaryActionText}>📋 Copy for VHF / Radio</Text>
+                <Text style={styles.primaryActionText}>📋 Copy / Share Coordinates</Text>
               </TouchableOpacity>
             </View>
           </View>

@@ -16,20 +16,22 @@ import {
 } from '@/components/marine/WaypointIcons';
 import { BackButton } from '@/components/ui/back-button';
 import { AuthStore } from '@/services/authStore';
+import { GpsService } from '@/services/gpsService';
 import { SettingsStore } from '@/services/settingsStore';
 import { VoiceService } from '@/services/voiceService';
 import {
   WaypointItem,
   addWaypoint,
   clearAllWaypoints,
+  decimalToDmm,
   deleteWaypoint,
   getActiveTarget,
   getWaypoints,
-  initWaypointsForUser,
   setActiveTarget,
   setGlobalWaypoints,
   subscribeActiveTarget,
   subscribeWaypoints,
+  syncWaypointsWithCloud,
   updateWaypoint,
 } from '@/services/waypointStore';
 import { useRouter } from 'expo-router';
@@ -447,8 +449,12 @@ export default function WaypointsScreen() {
       Alert.alert('Sign In Required', 'Please sign in to sync waypoints with the cloud.');
       return;
     }
-    await initWaypointsForUser(uid);
-    Alert.alert('Cloud Synced ☁️', `Synchronized ${getWaypoints().length} waypoints with Supabase.`);
+    const ok = await syncWaypointsWithCloud(uid);
+    if (ok) {
+      Alert.alert('Cloud Synced ☁️', `Synchronized ${getWaypoints().length} waypoints with Supabase.`);
+    } else {
+      Alert.alert('Offline / Pending Sync ⏳', 'Could not reach cloud. Your waypoints remain saved locally and will auto-sync when online.');
+    }
   };
 
   // 3. Delete All Waypoints
@@ -689,28 +695,25 @@ export default function WaypointsScreen() {
                 {
                   text: 'Mark Current Spot',
                   onPress: () => {
-                    const nowIso = new Date().toISOString();
-                    const newWp: WaypointItem = {
-                      id: `wp_${Date.now()}_vhf`,
-                      userId: AuthStore.getPhone() || 'captain',
+                    const fix = GpsService.getLastTelemetry();
+                    const lat = fix?.latitude ?? 20.7428667;
+                    const lon = fix?.longitude ?? 71.0718833;
+                    const latDmm = decimalToDmm(lat, true);
+                    const lonDmm = decimalToDmm(lon, false);
+                    addWaypoint({
                       name: `VHF Spot #${waypoints.length + 1}`,
-                      latitude: 20.7428667,
-                      longitude: 71.0718833,
-                      latDeg: '20',
-                      latMin: '44.572',
-                      latDir: 'N',
-                      lonDeg: '71',
-                      lonMin: '04.313',
-                      lonDir: 'E',
+                      latitude: lat,
+                      longitude: lon,
+                      latDeg: latDmm.deg,
+                      latMin: latDmm.min,
+                      latDir: latDmm.dir as 'N' | 'S',
+                      lonDeg: lonDmm.deg,
+                      lonMin: lonDmm.min,
+                      lonDir: lonDmm.dir as 'E' | 'W',
                       icon: '📻',
                       distance: '0.00 Mi',
                       bearing: '000°',
-                      createdAt: nowIso,
-                      updatedAt: nowIso,
-                      syncStatus: 'local',
-                    };
-                    const updated = [newWp, ...waypoints];
-                    updateWaypointsList(updated);
+                    });
                   },
                 },
               ]

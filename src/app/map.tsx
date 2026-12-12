@@ -14,15 +14,20 @@ import {
   WaypointBeaconIcon,
 } from '@/components/marine/MapScreenIcons';
 import { BackButton } from '@/components/ui/back-button';
+import { APP_CONFIG } from '@/constants/appConfig';
 import {
   GpsService,
+  calculateDistanceKm,
   calculateNavDistanceAndBearing,
 } from '@/services/gpsService';
 import { SettingsStore } from '@/services/settingsStore';
+import { TrackStore } from '@/services/trackStore';
 import { VoiceService } from '@/services/voiceService';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import {
   WaypointItem,
   addWaypoint,
+  decimalToDmm,
   getActiveTarget,
   getWaypoints,
   setActiveTarget,
@@ -51,7 +56,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 const { width: SCREEN_WIDTH, height: SCREEN_HEIGHT } = Dimensions.get('window');
 
 // 3 Real Map Tile Layer Providers
-export type MapLayerType = 'openstreet' | 'satellite' | 'nautical';
+export type MapLayerType = 'openstreet' | 'satellite' | 'google';
 
 interface TileInfo {
   key: string;
@@ -181,10 +186,22 @@ export default function MarineMapScreen() {
 
   // Offline Tile Cache State
   const [showOfflineModal, setShowOfflineModal] = useState<boolean>(false);
-  const [cachedTileCount, setCachedTileCount] = useState<number>(184);
+  const [cachedTileCount, setCachedTileCount] = useState<number>(0);
   const [isDownloadingCache, setIsDownloadingCache] = useState<boolean>(false);
   const [downloadProgress, setDownloadProgress] = useState<number>(0);
   const [selectedSector, setSelectedSector] = useState<string>('Diu & Veraval Deep Basin');
+
+  useEffect(() => {
+    if (Platform.OS === 'web' && typeof window === 'undefined') return;
+    AsyncStorage.getItem('gpspro_map_cache_stats_v1')
+      .then((val) => {
+        const count = val ? parseInt(val, 10) : 0;
+        if (Number.isFinite(count) && count >= 0) {
+          setCachedTileCount(count);
+        }
+      })
+      .catch(() => undefined);
+  }, []);
 
   // Selected Waypoint (null by default — only shows card when user clicks a pin)
   const [selectedWaypoint, setSelectedWaypoint] = useState<WaypointItem | null>(null);
@@ -521,28 +538,50 @@ export default function MarineMapScreen() {
   ).current;
 
   // Start / Stop Track Recording
-  const handleToggleRecording = () => {
+  const handleToggleRecording = async () => {
     if (!isRecording) {
+      setTrackHistory([{ lat: boatLat, lon: boatLon }]);
       setIsRecording(true);
       Alert.alert('Voyage Recording Started 🔴', 'Nautical track recording with real-time GPS breadcrumbs.');
     } else {
       setIsRecording(false);
-      Alert.alert('Track Saved 💾', `Recorded ${trackHistory.length} GPS checkpoints to marine log.`);
+      const pts = trackHistory;
+      let distKm = 0;
+      for (let i = 1; i < pts.length; i++) {
+        distKm += calculateDistanceKm(pts[i - 1].lat, pts[i - 1].lon, pts[i].lat, pts[i].lon);
+      }
+      const nowIso = new Date().toISOString();
+      if (pts.length > 0) {
+        await TrackStore.addTrack({
+          name: `Map Track ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`,
+          color: '#00E676',
+          pointsCount: pts.length,
+          distanceKm: Number(distKm.toFixed(2)),
+          date: nowIso.split('T')[0],
+          points: pts.map((p) => ({ lat: p.lat, lon: p.lon, time: nowIso })),
+        });
+      }
+      Alert.alert(
+        'Track Saved 💾',
+        `Saved ${pts.length} GPS checkpoints (${distKm.toFixed(2)} km) to marine log.`
+      );
     }
   };
 
   // Drop Waypoint at Current Boat Position
   const handleDropWaypoint = () => {
+    const latDmm = decimalToDmm(boatLat, true);
+    const lonDmm = decimalToDmm(boatLon, false);
     const newWp = addWaypoint({
       name: `Mark #${Math.floor(Math.random() * 900 + 100)}`,
       latitude: boatLat,
       longitude: boatLon,
-      latDeg: latStr.split(' ')[1]?.replace('°', '') || '20',
-      latMin: latStr.split(' ')[2]?.replace("'", '') || '44.572',
-      latDir: (latStr.split(' ')[0] as 'N' | 'S') || 'N',
-      lonDeg: lonStr.split(' ')[1]?.replace('°', '') || '71',
-      lonMin: lonStr.split(' ')[2]?.replace("'", '') || '04.313',
-      lonDir: (lonStr.split(' ')[0] as 'E' | 'W') || 'E',
+      latDeg: latDmm.deg,
+      latMin: latDmm.min,
+      latDir: latDmm.dir as 'N' | 'S',
+      lonDeg: lonDmm.deg,
+      lonMin: lonDmm.min,
+      lonDir: lonDmm.dir as 'E' | 'W',
       icon: '📍',
       distance: '0.00 Mi',
       bearing: '000°',
@@ -551,28 +590,97 @@ export default function MarineMapScreen() {
     Alert.alert('Waypoint Marked! 📍', `Saved "${newWp.name}" at boat GPS coordinates.`);
   };
 
-  // Offline Cache Downloader Simulation
-  const handleStartOfflineDownload = () => {
+  // Real Offline Tile Prefetch Downloader
+  const handleStartOfflineDownload = async () => {
+    if (isDownloadingCache) return;
     setIsDownloadingCache(true);
-    setDownloadProgress(15);
+    setDownloadProgress(5);
 
-    const step1 = setTimeout(() => setDownloadProgress(45), 500);
-    const step2 = setTimeout(() => setDownloadProgress(80), 1000);
-    const step3 = setTimeout(() => {
-      setDownloadProgress(100);
-      setIsDownloadingCache(false);
-      setCachedTileCount((prev) => prev + 96);
-      Alert.alert(
-        'Offline Cache Complete ✅',
-        `Successfully cached nautical tiles for ${selectedSector} (${zoom} zoom). 100% offline navigation ready for deep sea!`
-      );
-    }, 1600);
-
-    return () => {
-      clearTimeout(step1);
-      clearTimeout(step2);
-      clearTimeout(step3);
+    const sectorCenters: Record<string, { lat: number; lon: number }> = {
+      'Diu & Veraval Deep Basin': { lat: 20.71, lon: 70.68 },
+      'Porbandar Continental Shelf': { lat: 21.64, lon: 69.61 },
+      'Gulf of Khambhat Estuary': { lat: 21.35, lon: 72.35 },
+      'Okha & Dwarka Reefs': { lat: 22.35, lon: 68.98 },
     };
+    const center = sectorCenters[selectedSector] || { lat: mapCenter.lat, lon: mapCenter.lon };
+
+    const urls: string[] = [];
+    for (const z of [10, 11, 12]) {
+      const world = latLonToWorld(center.lat, center.lon, z);
+      const cx = Math.floor(world.x / 256);
+      const cy = Math.floor(world.y / 256);
+      const maxT = Math.pow(2, z);
+      for (let dx = -2; dx <= 2; dx++) {
+        for (let dy = -2; dy <= 2; dy++) {
+          const tx = (((cx + dx) % maxT) + maxT) % maxT;
+          const ty = cy + dy;
+          if (ty < 0 || ty >= maxT) continue;
+          if (activeLayer === 'openstreet') {
+            const sub = ['a', 'b', 'c'][Math.abs((tx + ty) % 3)];
+            urls.push(`https://${sub}.tile.openstreetmap.org/${z}/${tx}/${ty}.png`);
+          } else if (activeLayer === 'satellite') {
+            urls.push(`https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/${z}/${ty}/${tx}`);
+          } else {
+            const mt = Math.abs((tx + ty) % 4);
+            urls.push(`https://mt${mt}.google.com/vt/lyrs=m&x=${tx}&y=${ty}&z=${z}`);
+          }
+        }
+      }
+    }
+
+    let fetchedCount = 0;
+    const batchSize = 8;
+    for (let i = 0; i < urls.length; i += batchSize) {
+      const batch = urls.slice(i, i + batchSize);
+      const results = await Promise.allSettled(
+        batch.map((url) => Image.prefetch(url))
+      );
+      results.forEach((res) => {
+        if (res.status === 'fulfilled' && res.value !== false) {
+          fetchedCount++;
+        }
+      });
+      const pct = Math.min(100, Math.round(((i + batch.length) / urls.length) * 100));
+      setDownloadProgress(pct);
+    }
+
+    setIsDownloadingCache(false);
+
+    if (fetchedCount === 0) {
+      Alert.alert(
+        'Offline Download Failed 📶',
+        'No network connection or tile server unavailable. Please connect to internet before heading out to sea.'
+      );
+      return;
+    }
+
+    const nextCount = cachedTileCount + fetchedCount;
+    setCachedTileCount(nextCount);
+    try {
+      await AsyncStorage.setItem('gpspro_map_cache_stats_v1', String(nextCount));
+    } catch {
+      // Ignore storage error
+    }
+
+    Alert.alert(
+      'Offline Cache Complete ✅',
+      `Cached ${fetchedCount} map tiles for ${selectedSector}. Cached charts stay available offline.`
+    );
+  };
+
+  const handleClearTileCache = async () => {
+    try {
+      await Image.clearDiskCache();
+    } catch {
+      // Ignore clear error
+    }
+    setCachedTileCount(0);
+    try {
+      await AsyncStorage.setItem('gpspro_map_cache_stats_v1', '0');
+    } catch {
+      // Ignore storage error
+    }
+    Alert.alert('Tile Cache Cleared', 'Offline cached map tiles have been removed.');
   };
 
   // MATHEMATICALLY CONTINUOUS SLIPPY TILE & MERCATOR ENGINE
@@ -610,7 +718,8 @@ export default function MarineMapScreen() {
       } else if (activeLayer === 'satellite') {
         tileUrl = `https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/${tileZoom}/${tileY}/${tileX}`;
       } else {
-        tileUrl = `https://services.arcgisonline.com/ArcGIS/rest/services/Ocean/World_Ocean_Base/MapServer/tile/${tileZoom}/${tileY}/${tileX}`;
+        const mt = Math.abs((tileX + tileY) % 4);
+        tileUrl = `https://mt${mt}.google.com/vt/lyrs=m&x=${tileX}&y=${tileY}&z=${tileZoom}`;
       }
 
       const left = SCREEN_WIDTH / 2 - offsetInsideTileX + dx * 256;
@@ -676,7 +785,7 @@ export default function MarineMapScreen() {
   const imageHeaders = useMemo(() => {
     if (Platform.OS === 'web') return undefined;
     return {
-      'User-Agent': 'GpsProMarine/1.0.0 (Marine Navigation; contact@gpspro.app)',
+      'User-Agent': APP_CONFIG.mapUserAgent,
       Accept: 'image/png,image/webp,image/*;q=0.8',
     };
   }, []);
@@ -700,7 +809,7 @@ export default function MarineMapScreen() {
               ? 'OpenStreetMap'
               : activeLayer === 'satellite'
                 ? 'Satellite Map'
-                : 'Nautical Bathymetry'}
+                : 'Google Base Map'}
           </Text>
           <Text style={styles.layerDropdownArrow}>▼</Text>
         </TouchableOpacity>
@@ -1152,7 +1261,11 @@ export default function MarineMapScreen() {
                 activeOpacity={0.8}
                 onPress={() => {
                   setActiveTarget(selectedWaypoint);
-                  VoiceService.speak(`Navigating to ${selectedWaypoint.name}`);
+                  VoiceService.announceWaypoint(
+                    selectedWaypoint.name,
+                    SettingsStore.convertDistanceString(selectedWaypoint.distance),
+                    selectedWaypoint.bearing
+                  );
                   Alert.alert(
                     'Target Activated 🎯',
                     `Steering guidance set for "${selectedWaypoint.name}". Active navigation course line plotted.`
@@ -1263,27 +1376,27 @@ export default function MarineMapScreen() {
                   {activeLayer === 'satellite' && <Text style={styles.layerActiveCheck}>✓</Text>}
                 </TouchableOpacity>
 
-                {/* Layer 3: Nautical Bathymetry */}
+                {/* Layer 3: Google Base Map */}
                 <TouchableOpacity
                   activeOpacity={0.8}
                   onPress={() => {
-                    setActiveLayer('nautical');
+                    setActiveLayer('google');
                     setShowLayerModal(false);
                   }}
                   style={[
                     styles.layerOptionRow,
-                    activeLayer === 'nautical' && styles.layerOptionRowActive,
+                    activeLayer === 'google' && styles.layerOptionRowActive,
                   ]}>
                   <View style={styles.layerOptionIconBadge}>
-                    <Text style={{ fontSize: 18 }}>🌊</Text>
+                    <Text style={{ fontSize: 18 }}>🌐</Text>
                   </View>
                   <View style={styles.layerOptionInfo}>
-                    <Text style={styles.layerOptionTitle}>Nautical Ocean Chart</Text>
+                    <Text style={styles.layerOptionTitle}>Google Base Map</Text>
                     <Text style={styles.layerOptionDesc}>
-                      Bathymetric depth gradients, marine trenches & underwater contours.
+                      Clear coastlines, coastal roads, harbors, islands & landmarks.
                     </Text>
                   </View>
-                  {activeLayer === 'nautical' && <Text style={styles.layerActiveCheck}>✓</Text>}
+                  {activeLayer === 'google' && <Text style={styles.layerActiveCheck}>✓</Text>}
                 </TouchableOpacity>
 
                 <TouchableOpacity
@@ -1371,9 +1484,18 @@ export default function MarineMapScreen() {
                     activeOpacity={0.85}
                     onPress={handleStartOfflineDownload}
                     style={styles.downloadActionBtn}>
-                    <Text style={styles.downloadActionText}>Download Sector Tiles (15 Mi)</Text>
+                    <Text style={styles.downloadActionText}>Download Sector Tiles (Zoom 10-12)</Text>
                   </TouchableOpacity>
                 )}
+
+                {cachedTileCount > 0 && !isDownloadingCache ? (
+                  <TouchableOpacity
+                    activeOpacity={0.85}
+                    onPress={handleClearTileCache}
+                    style={[styles.modalCloseBtn, { backgroundColor: '#FEF2F2', marginTop: 8 }]}>
+                    <Text style={[styles.modalCloseBtnText, { color: '#DC2626' }]}>Clear Cached Tiles</Text>
+                  </TouchableOpacity>
+                ) : null}
 
                 <TouchableOpacity
                   activeOpacity={0.85}

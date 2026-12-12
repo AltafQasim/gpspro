@@ -412,8 +412,9 @@ export default function MarineHomeScreen() {
         <SatelliteRadar
           heading={heading}
           satellites={satellites}
-          usedSatellites={usedSatellites}
-          visibleSatellites={visibleSatellites}
+          usedCount={usedSatellites}
+          visibleCount={visibleSatellites}
+          altitude={altitude}
           accuracy={accuracy}
           nightMode={nightMode}
           onSelectSatellite={handleSelectSatellite}

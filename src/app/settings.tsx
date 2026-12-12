@@ -1,6 +1,9 @@
 import { PremiumUpgradeModal } from '@/components/marine/PremiumUpgradeModal';
+import { PrivacyPolicyModal } from '@/components/marine/PrivacyPolicyModal';
 import { BackButton } from '@/components/ui/back-button';
+import { APP_CONFIG } from '@/constants/appConfig';
 import { AuthStore } from '@/services/authStore';
+import { CatchLogStore } from '@/services/catchLogStore';
 import { OfflineSyncService } from '@/services/offlineSyncService';
 import {
   AppSettings,
@@ -12,17 +15,24 @@ import {
   UnitSystem,
 } from '@/services/settingsStore';
 import { SubscriptionStore } from '@/services/subscriptionStore';
+import { TrackStore } from '@/services/trackStore';
 import {
+  addWaypoint,
   clearAllWaypoints,
   getWaypoints,
 } from '@/services/waypointStore';
+import { buildWaypointsGpx, parseGpxXml } from '@/utils/gpx';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { Image } from 'expo-image';
 import { useRouter } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { useEffect, useState } from 'react';
 import {
   Alert,
   Modal,
+  Platform,
   ScrollView,
+  Share,
   StyleSheet,
   Switch,
   Text,
@@ -45,6 +55,10 @@ export default function SettingsScreen() {
   const [posFormatModalVisible, setPosFormatModalVisible] = useState<boolean>(false);
   const [posDatumModalVisible, setPosDatumModalVisible] = useState<boolean>(false);
   const [premiumModalVisible, setPremiumModalVisible] = useState<boolean>(false);
+  const [privacyModalVisible, setPrivacyModalVisible] = useState<boolean>(false);
+  const [importGpxModalVisible, setImportGpxModalVisible] = useState<boolean>(false);
+  const [importGpxText, setImportGpxText] = useState<string>('');
+  const [isDeletingAccount, setIsDeletingAccount] = useState<boolean>(false);
 
   // Captain Profile State (Logged-In User)
   const [captainName, setCaptainName] = useState<string>(() => AuthStore.getUserName());
@@ -152,27 +166,72 @@ export default function SettingsScreen() {
     );
   };
 
-  const handleExportGpx = () => {
+  const handleExportGpx = async () => {
     const list = getWaypoints();
-    Alert.alert(
-      'Export GPX 📤',
-      `Exported ${list.length} waypoints to your device:\n/Documents/GPSFishing_Export_${new Date().toISOString().slice(0, 10)}.gpx`,
-      [{ text: 'OK' }]
-    );
+    const gpxXml = buildWaypointsGpx(list);
+    try {
+      if (Platform.OS === 'web' && typeof navigator !== 'undefined' && navigator.clipboard) {
+        await navigator.clipboard.writeText(gpxXml);
+        Alert.alert(
+          'GPX Exported 📤',
+          `Copied ${list.length} waypoints in GPX 1.1 XML format to clipboard.`
+        );
+        return;
+      }
+      await Share.share({
+        title: `GPSFishing_Export_${new Date().toISOString().slice(0, 10)}.gpx`,
+        message: gpxXml,
+      });
+    } catch {
+      Alert.alert('Export Failed', 'Could not share GPX export.');
+    }
   };
 
-  const handleImportGpx = () => {
-    Alert.alert(
-      'Import GPX 📥',
-      'Select a .gpx, .kml or .nmea file from device storage to merge fishing spots.',
-      [
-        {
-          text: 'Choose File',
-          onPress: () => Alert.alert('Import Succeeded ✅', 'Merged waypoints into your navigation list.'),
-        },
-        { text: 'Cancel', style: 'cancel' },
-      ]
-    );
+  const handleImportGpx = async () => {
+    setImportGpxText('');
+    if (Platform.OS === 'web' && typeof navigator !== 'undefined' && navigator.clipboard?.readText) {
+      try {
+        const clip = await navigator.clipboard.readText();
+        if (clip && clip.includes('<gpx')) {
+          setImportGpxText(clip);
+        }
+      } catch {
+        // Ignore clipboard denial
+      }
+    }
+    setImportGpxModalVisible(true);
+  };
+
+  const handleConfirmImportGpx = () => {
+    const parsed = parseGpxXml(importGpxText);
+    if (parsed.waypoints.length === 0) {
+      Alert.alert(
+        'No Waypoints Found',
+        'Paste valid GPX 1.1 XML containing at least one <wpt lat="..." lon="...">...</wpt>.'
+      );
+      return;
+    }
+
+    parsed.waypoints.forEach((wp) => {
+      addWaypoint({
+        name: wp.name,
+        latitude: wp.latitude,
+        longitude: wp.longitude,
+        latDeg: wp.latDeg,
+        latMin: wp.latMin,
+        latDir: wp.latDir,
+        lonDeg: wp.lonDeg,
+        lonMin: wp.lonMin,
+        lonDir: wp.lonDir,
+        icon: '📍',
+        distance: '0.00 Mi',
+        bearing: '000°',
+      });
+    });
+
+    setImportGpxModalVisible(false);
+    setImportGpxText('');
+    Alert.alert('Import Succeeded ✅', `Imported ${parsed.waypoints.length} waypoints into your list.`);
   };
 
   const handleResetSettings = () => {
@@ -197,13 +256,17 @@ export default function SettingsScreen() {
   const handleClearMapCache = () => {
     Alert.alert(
       'Clear Map Cache 🗺️',
-      'Free up offline nautical chart tiles and satellite cache? (142 MB)',
+      'Free up offline cached map tile images on your device?',
       [
         { text: 'Cancel', style: 'cancel' },
         {
           text: 'Clear Cache',
           style: 'destructive',
-          onPress: () => Alert.alert('Cache Cleared ✅', 'Offline nautical map cache freed.'),
+          onPress: () => {
+            void Image.clearDiskCache().catch(() => undefined);
+            void AsyncStorage.removeItem('gpspro_map_cache_stats_v1').catch(() => undefined);
+            Alert.alert('Cache Cleared ✅', 'Offline nautical map tile cache freed.');
+          },
         },
       ]
     );
@@ -212,7 +275,7 @@ export default function SettingsScreen() {
   const handleClearWaypointDb = () => {
     Alert.alert(
       'Clear Waypoint Database ⚠️',
-      'This will erase all locally stored waypoints. Make sure you have exported a GPX backup first.',
+      'This will erase all stored waypoints. Make sure you have exported a GPX backup first.',
       [
         { text: 'Cancel', style: 'cancel' },
         {
@@ -236,7 +299,11 @@ export default function SettingsScreen() {
         {
           text: 'Delete Tracks',
           style: 'destructive',
-          onPress: () => Alert.alert('Tracks Deleted', 'All recorded boat tracks have been wiped.'),
+          onPress: () => {
+            void TrackStore.clearAllTracks().then(() => {
+              Alert.alert('Tracks Deleted', 'All recorded boat tracks have been wiped.');
+            });
+          },
         },
       ]
     );
@@ -254,6 +321,51 @@ export default function SettingsScreen() {
           onPress: () => {
             clearAllWaypoints();
             Alert.alert('Deleted', 'All waypoints have been deleted.');
+          },
+        },
+      ]
+    );
+  };
+
+  const executeDeleteAccount = async () => {
+    if (isDeletingAccount) return;
+    setIsDeletingAccount(true);
+    const res = await AuthStore.deleteAccount();
+    if (res.ok) {
+      await TrackStore.clearAllTracks().catch(() => undefined);
+      await CatchLogStore.clearAllCatches().catch(() => undefined);
+      setIsDeletingAccount(false);
+      router.replace('/login');
+      return;
+    }
+    setIsDeletingAccount(false);
+    Alert.alert(
+      'Account Deletion Failed',
+      res.error || 'Could not delete account right now. Connect to internet and try again.'
+    );
+  };
+
+  const handleDeleteAccount = () => {
+    if (Platform.OS === 'web') {
+      const ok = window.confirm(
+        'Permanently delete your account, cloud waypoints, subscription record, tracks, and local data? This cannot be undone.'
+      );
+      if (ok) {
+        void executeDeleteAccount();
+      }
+      return;
+    }
+
+    Alert.alert(
+      '⚠️ Delete Account & Data',
+      'This will permanently delete your account, waypoints, settings, tracks, catch logs, and subscription profile from both this phone and cloud. This cannot be undone.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Delete Permanently',
+          style: 'destructive',
+          onPress: () => {
+            void executeDeleteAccount();
           },
         },
       ]
@@ -551,7 +663,7 @@ export default function SettingsScreen() {
               </Text>
             </View>
             <View style={[styles.segmentedControl, { backgroundColor: colors.pillBg }]}>
-              {(['English', 'Gujarati', 'Hindi'] as SpeechLanguage[]).map((lang) => {
+              {(['Gujarati', 'Hindi', 'English'] as SpeechLanguage[]).map((lang) => {
                 const isActive = settings.ttsLang === lang;
                 return (
                   <TouchableOpacity
@@ -665,6 +777,21 @@ export default function SettingsScreen() {
             style={styles.dangerRow}>
             <Text style={[styles.dangerLabelBold, { color: colors.dangerText }]}>Delete All Waypoints</Text>
             <Text style={[styles.dangerSub, { color: colors.dangerText }]}>Permanent wipe</Text>
+          </TouchableOpacity>
+
+          <View style={[styles.innerDivider, { backgroundColor: colors.dangerBorder }]} />
+
+          <TouchableOpacity
+            activeOpacity={0.7}
+            disabled={isDeletingAccount}
+            onPress={handleDeleteAccount}
+            style={[styles.dangerRow, isDeletingAccount && { opacity: 0.6 }]}>
+            <Text style={[styles.dangerLabelBold, { color: '#EF4444' }]}>
+              {isDeletingAccount ? 'Deleting Account...' : 'Delete Account & Data'}
+            </Text>
+            <Text style={[styles.dangerSub, { color: colors.dangerText }]}>
+              Erase account &amp; cloud data
+            </Text>
           </TouchableOpacity>
         </View>
 
@@ -809,8 +936,10 @@ export default function SettingsScreen() {
           <View style={styles.aboutHeaderRow}>
             <Text style={styles.aboutAnchorIcon}>⚓</Text>
             <View>
-              <Text style={[styles.aboutAppName, { color: colors.textPrimary }]}>GPS Fishing RAHI Pro</Text>
-              <Text style={[styles.aboutVersion, { color: colors.textSecondary }]}>Version 1.6.9 • Build 2026.09</Text>
+              <Text style={[styles.aboutAppName, { color: colors.textPrimary }]}>{APP_CONFIG.appName}</Text>
+              <Text style={[styles.aboutVersion, { color: colors.textSecondary }]}>
+                Version {APP_CONFIG.versionLabel}
+              </Text>
             </View>
           </View>
           <Text style={[styles.aboutDevText, { color: colors.textSecondary }]}>
@@ -819,6 +948,14 @@ export default function SettingsScreen() {
           <Text style={[styles.aboutMeteoText, { color: colors.textSecondary }]}>
             Weather and tidal predictions powered by Open-Meteo.com
           </Text>
+          <TouchableOpacity
+            activeOpacity={0.75}
+            onPress={() => setPrivacyModalVisible(true)}
+            style={{ marginTop: 10, paddingVertical: 6 }}>
+            <Text style={{ color: colors.accentBlue, fontSize: 13, fontWeight: '800' }}>
+              📜 Privacy Policy & Terms of Service
+            </Text>
+          </TouchableOpacity>
         </View>
       </ScrollView>
 
@@ -1128,6 +1265,64 @@ export default function SettingsScreen() {
         onClose={() => setPremiumModalVisible(false)}
         nightMode={isNight}
       />
+
+      {/* Privacy Policy Modal */}
+      <PrivacyPolicyModal
+        visible={privacyModalVisible}
+        nightMode={isNight}
+        onClose={() => setPrivacyModalVisible(false)}
+      />
+
+      {/* Import GPX Waypoints Modal */}
+      <Modal
+        visible={importGpxModalVisible}
+        transparent={true}
+        animationType="fade"
+        onRequestClose={() => setImportGpxModalVisible(false)}>
+        <TouchableWithoutFeedback onPress={() => setImportGpxModalVisible(false)}>
+          <View style={styles.modalOverlay}>
+            <TouchableWithoutFeedback>
+              <View style={[styles.modalCard, { backgroundColor: colors.cardBg }]}>
+                <Text style={[styles.modalTitle, { color: colors.textPrimary }]}>📥 Import Waypoints (GPX XML)</Text>
+                <Text style={[styles.modalSubtitle, { color: colors.textSecondary }]}>
+                  Paste GPX 1.1 XML content containing &lt;wpt lat=&quot;...&quot; lon=&quot;...&quot;&gt; tags:
+                </Text>
+                <TextInput
+                  value={importGpxText}
+                  onChangeText={setImportGpxText}
+                  multiline
+                  numberOfLines={6}
+                  placeholder="<gpx>...</gpx>"
+                  placeholderTextColor={colors.textSecondary}
+                  style={[
+                    styles.textInput,
+                    {
+                      height: 130,
+                      textAlignVertical: 'top',
+                      backgroundColor: colors.pillBg,
+                      color: colors.textPrimary,
+                    },
+                  ]}
+                />
+                <View style={styles.modalBtnRow}>
+                  <TouchableOpacity
+                    activeOpacity={0.7}
+                    onPress={() => setImportGpxModalVisible(false)}
+                    style={[styles.modalHalfBtn, { backgroundColor: colors.pillBg }]}>
+                    <Text style={[styles.modalBtnText, { color: colors.textPrimary }]}>Cancel</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    activeOpacity={0.7}
+                    onPress={handleConfirmImportGpx}
+                    style={[styles.modalHalfBtn, { backgroundColor: colors.accentBlue }]}>
+                    <Text style={[styles.modalBtnText, { color: '#FFFFFF' }]}>Import</Text>
+                  </TouchableOpacity>
+                </View>
+              </View>
+            </TouchableWithoutFeedback>
+          </View>
+        </TouchableWithoutFeedback>
+      </Modal>
     </SafeAreaView>
   );
 }

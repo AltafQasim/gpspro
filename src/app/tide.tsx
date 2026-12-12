@@ -11,7 +11,6 @@ import { useRouter } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { useEffect, useMemo, useState } from 'react';
 import {
-  Dimensions,
   Modal,
   Platform,
   ScrollView,
@@ -37,8 +36,6 @@ import Svg, {
   Text as SvgText,
 } from 'react-native-svg';
 
-const { width: SCREEN_WIDTH } = Dimensions.get('window');
-
 const TRANSLATIONS = {
   English: {
     screenTitle: 'Tide & Water Level',
@@ -47,101 +44,95 @@ const TRANSLATIONS = {
     language: 'Language:',
     selectLanguage: 'Select Language',
     openSunMoon: '🌙 Solar & Lunar Astrological Info',
-    tideTable: '📊 Tide Table (High / Low Events)',
+    tideTable: '📊 Tide Table (High / Low)',
     highTide: 'High tide at',
     lowTide: 'Low tide at',
     fishingAdvice: 'Optimal Fishing Window',
     optimalAdviceText: 'Best boat netting & reef fishing: 2 hours before High Tide (Slack water change).',
-    tideGraph: '24-HOUR TIDAL WAVE (METERS)',
+    tideGraph: '24H TIDAL WAVE',
     currentWaterLevel: 'Live Level',
-    rising: 'WATER RISING (FLOOD)',
-    falling: 'WATER RECEDING (EBB)',
-    slack: 'SLACK WATER (TURN)',
-    tideMeterTitle: 'LIVE TIDE METER',
-    scrubHint: '👆 Touch & drag across chart to inspect 24-hr water levels',
-    resetToLive: 'Reset to Live Time',
-    selectedTime: 'Selected Time',
-    liveTime: 'Current Live Time',
-    waterDepth: 'Water Height',
-    flowRate: 'Flow Rate',
-    maxScale: '3.5m (Spring High)',
-    minScale: '0.0m (Zero Datum)',
-    calibratedPort: 'CALIBRATED FISHING PORT:',
+    rising: 'RISING',
+    falling: 'FALLING',
+    slack: 'SLACK',
+    tideMeterTitle: 'LIVE TIDE',
+    resetToLive: 'Live',
+    selectedTime: 'SELECTED',
+    liveTime: 'LIVE',
+    waterDepth: 'Height',
+    flowRate: 'Rate',
+    maxScale: '3.5m',
+    minScale: '0.0m',
+    calibratedPort: 'FISHING PORT:',
     changePort: 'Change ▾',
-    listenVoice: 'Listen Tide Voice Announcement',
-    stopVoice: 'Stop Voice Announcement',
-    langSubtitle: 'Language: English',
-    tideTableSubtitle: '👆 Tap any High or Low tide to hear voice announcement & view on meter',
-    tapToSpeak: 'Tap to speak',
+    listenVoice: 'Tide Voice Alert',
+    stopVoice: 'Stop Voice',
+    tideTableSubtitle: '👆 Tap any event to listen & inspect',
+    tapToSpeak: 'Speak',
     speaking: 'Speaking...',
   },
   Gujarati: {
     screenTitle: 'ભરતી-ઓટ અને જળસ્તર',
-    port: 'બંદર (Port):',
+    port: 'બંદર:',
     selectPort: 'બંદર પસંદ કરો',
-    language: 'ભાષા (Language):',
+    language: 'ભાષા:',
     selectLanguage: 'ભાષા પસંદ કરો',
     openSunMoon: '🌙 સૂર્ય-ચંદ્ર અને નક્ષત્ર માહિતી',
-    tideTable: '📊 ભરતી-ઓટ પત્રક (Tide Table)',
+    tideTable: '📊 ભરતી-ઓટ પત્રક',
     highTide: 'ભરતી (High tide)',
     lowTide: 'ઓટ (Low tide)',
     fishingAdvice: 'માછીમારી માટે ઉત્તમ સમય',
     optimalAdviceText: 'ભરતી ચઢવાના ૨ કલાક પહેલા માછલી પકડવા અને જાળ નાખવા માટે સૌથી શ્રેષ્ઠ સમય છે.',
-    tideGraph: '૨૪ કલાકની ભરતી મોજાં (ઊંચાઈ મીટરમાં)',
+    tideGraph: '૨૪ કલાકનું જળસ્તર',
     currentWaterLevel: 'હાલનું જળસ્તર',
-    rising: 'ભરતી ચાલુ છે (પાણી ચઢે છે)',
-    falling: 'ઓટ ચાલુ છે (પાણી ઉતરે છે)',
-    slack: 'સ્થિર પાણી (Slack Water)',
-    tideMeterTitle: 'લાઈવ ટાઈડ મીટર (જળસ્તર માપક)',
-    scrubHint: '👆 ચાર્ટ પર ટચ/સ્ક્રોલ કરીને ૨૪ કલાકનું જળસ્તર જુઓ',
-    resetToLive: 'હાલના સમય પર લાવો',
-    selectedTime: 'પસંદ કરેલ સમય',
-    liveTime: 'હાલનો લાઈવ સમય',
-    waterDepth: 'પાણીની ઊંચાઈ',
-    flowRate: 'પાણીનો પ્રવાહ',
-    maxScale: '૩.૫ મીટર (મોટી ભરતી)',
-    minScale: '૦.૦ મીટર (તળિયું)',
-    calibratedPort: 'પસંદ કરેલ ફિશિંગ બંદર:',
+    rising: 'ચઢતી (ભરતી)',
+    falling: 'ઉતરતી (ઓટ)',
+    slack: 'સ્થિર પાણી',
+    tideMeterTitle: 'લાઈવ ટાઈડ મીટર',
+    resetToLive: 'લાઈવ',
+    selectedTime: 'પસંદ કરેલ',
+    liveTime: 'લાઈવ',
+    waterDepth: 'ઊંચાઈ',
+    flowRate: 'વેગ',
+    maxScale: '૩.૫m',
+    minScale: '૦.૦m',
+    calibratedPort: 'પસંદ કરેલ બંદર:',
     changePort: 'બદલો ▾',
-    listenVoice: 'ભરતી-ઓટ જાહેરાત સાંભળો (Voice)',
-    stopVoice: 'અવાજ બંધ કરો (Stop)',
-    langSubtitle: 'ભાષા: ગુજરાતી (ડિફોલ્ટ)',
-    tideTableSubtitle: '👆 ભરતી કે ઓટ પર ટચ કરો — અવાજમાં સાંભળવા અને મીટરમાં જોવા માટે',
+    listenVoice: 'અવાજમાં સાંભળો',
+    stopVoice: 'અવાજ બંધ કરો',
+    tideTableSubtitle: '👆 અવાજમાં સાંભળવા અને જોવા માટે ટચ કરો',
     tapToSpeak: 'સાંભળો',
     speaking: 'બોલે છે...',
   },
   Hindi: {
     screenTitle: 'ज्वार-भाटा एवं जलस्तर',
-    port: 'बंदरगाह (Port):',
+    port: 'बंदरगाह:',
     selectPort: 'बंदरगाह चुनें',
-    language: 'भाषा (Language):',
+    language: 'भाषा:',
     selectLanguage: 'भाषा चुनें',
     openSunMoon: '🌙 सूर्य-चंद्रमा एवं नक्षत्र जानकारी',
-    tideTable: '📊 ज्वार-भाटा तालिका (Tide Table)',
+    tideTable: '📊 ज्वार-भाटा तालिका',
     highTide: 'ज्वार (High tide)',
     lowTide: 'भाटा (Low tide)',
     fishingAdvice: 'मछली पकड़ने का सर्वोत्तम समय',
     optimalAdviceText: 'उच्च ज्वार से २ घंटे पहले मछली पकड़ने और जाल डालने का सबसे अच्छा समय।',
-    tideGraph: '२४ घंटे का ज्वार तरंग ग्राफ (मीटर)',
+    tideGraph: '२४ घंटे का जलस्तर',
     currentWaterLevel: 'वर्तमान जलस्तर',
-    rising: 'पानी चढ़ रहा है (Flood)',
-    falling: 'पानी उतर रहा है (Ebb)',
-    slack: 'स्थिर जल (Slack Water)',
-    tideMeterTitle: 'लाइव टाइड मीटर (जलस्तर गेज)',
-    scrubHint: '👆 चार्ट पर टच/स्क्रोल करके २४ घंटे का जलस्तर देखें',
-    resetToLive: 'वर्तमान समय पर लाएं',
-    selectedTime: 'चुना हुआ समय',
-    liveTime: 'वर्तमान लाइव समय',
-    waterDepth: 'पानी की ऊंचाई',
-    flowRate: 'प्रवाह दर',
-    maxScale: '३.५ मीटर (उच्च ज्वार)',
-    minScale: '०.० मीटर (शून्य तल)',
+    rising: 'चढ़ता (ज्वार)',
+    falling: 'उतरता (भाटा)',
+    slack: 'स्थिर जल',
+    tideMeterTitle: 'लाइव टाइड मीटर',
+    resetToLive: 'लाइव',
+    selectedTime: 'चयनित',
+    liveTime: 'लाइव',
+    waterDepth: 'ऊंचाई',
+    flowRate: 'दर',
+    maxScale: '३.५m',
+    minScale: '०.०m',
     calibratedPort: 'चुना हुआ बंदरगाह:',
     changePort: 'बदलें ▾',
-    listenVoice: 'ज्वार-भाटा घोषणा सुनें (Voice)',
-    stopVoice: 'आवाज़ बंद करें (Stop)',
-    langSubtitle: 'भाषा: हिंदी',
-    tideTableSubtitle: '👆 किसी भी ज्वार या भाटा पर टैप करें — आवाज़ में सुनने और मीटर में देखने के लिए',
+    listenVoice: 'ज्वार-भाटा सुनें',
+    stopVoice: 'आवाज़ बंद करें',
+    tideTableSubtitle: '👆 आवाज़ में सुनने व देखने के लिए टैप करें',
     tapToSpeak: 'सुनें',
     speaking: 'बोल रहा है...',
   },
@@ -932,12 +923,13 @@ export default function TideScreen() {
         </View>
 
         {/* ========================================================================= */}
-        {/* 1. TOP LIVE TIDE METER INSTRUMENT (Digital Gauge & Water State)           */}
+        {/* 1. MINIMAL RESPONSIVE LIVE TIDE METER                                     */}
         {/* ========================================================================= */}
         <View
           style={[
             styles.tideMeterCard,
             {
+              padding: isSmallDevice ? 12 : 16,
               backgroundColor: colors.meterCardBg,
               borderColor: colors.meterCardBorder,
               shadowColor: isNight ? '#00E5FF' : '#000',
@@ -947,7 +939,9 @@ export default function TideScreen() {
           <View style={styles.tideMeterHeaderRow}>
             <View style={styles.tideMeterTitleWrap}>
               <Text style={styles.tideMeterIcon}>🌊</Text>
-              <Text style={[styles.tideMeterTitle, { color: colors.meterTitle }]}>{t.tideMeterTitle}</Text>
+              <Text style={[styles.tideMeterTitle, { color: colors.meterTitle }]} numberOfLines={1}>
+                {t.tideMeterTitle}
+              </Text>
             </View>
 
             {isScrubbing && (
@@ -958,17 +952,26 @@ export default function TideScreen() {
           </View>
 
           {/* Main Meter Readout Row */}
-          <View style={[styles.meterMainRow, { backgroundColor: colors.meterRowBg }]}>
+          <View
+            style={[
+              styles.meterMainRow,
+              {
+                backgroundColor: colors.meterRowBg,
+                padding: isSmallDevice ? 10 : 14,
+              },
+            ]}>
             {/* Height Readout */}
             <View style={styles.meterHeightCol}>
-              <View style={[styles.meterBadgePill, !isNight && { backgroundColor: 'rgba(2, 136, 209, 0.12)' }]}>
+              <View style={[styles.meterBadgePill, !isNight && { backgroundColor: 'rgba(2, 136, 209, 0.12)', paddingHorizontal: 6, paddingVertical: 2, borderRadius: 6 }]}>
                 <Text style={[styles.meterBadgePillText, !isNight && { color: '#0288D1' }]}>
                   {isScrubbing ? `🎯 ${t.selectedTime}` : `📡 ${t.liveTime}`}
                 </Text>
               </View>
 
               <View style={styles.meterValueRow}>
-                <Text style={[styles.meterValueNumber, isSmallDevice && { fontSize: 34 }, { color: colors.meterValueText }]}>{activeHeight.toFixed(2)}</Text>
+                <Text style={[styles.meterValueNumber, isSmallDevice && { fontSize: 34 }, { color: colors.meterValueText }]}>
+                  {activeHeight.toFixed(2)}
+                </Text>
                 <Text style={[styles.meterValueUnit, { color: colors.accentBlue }]}>m</Text>
               </View>
 
@@ -976,7 +979,7 @@ export default function TideScreen() {
             </View>
 
             {/* Rising / Falling Direction Badge */}
-            <View style={styles.meterStatusCol}>
+            <View style={[styles.meterStatusCol, isSmallDevice && { alignItems: 'flex-start' }]}>
               <View
                 style={[
                   styles.meterStatusPill,
@@ -985,7 +988,9 @@ export default function TideScreen() {
                 <Text style={[styles.meterStatusArrow, isRising ? styles.statusTextRising : styles.statusTextFalling]}>
                   {isRising ? '▲' : '▼'}
                 </Text>
-                <Text style={[styles.meterStatusText, isRising ? styles.statusTextRising : styles.statusTextFalling]}>
+                <Text
+                  numberOfLines={1}
+                  style={[styles.meterStatusText, isRising ? styles.statusTextRising : styles.statusTextFalling]}>
                   {isRising ? t.rising : t.falling}
                 </Text>
               </View>
@@ -999,7 +1004,7 @@ export default function TideScreen() {
             </View>
           </View>
 
-          {/* DEDICATED VOICE ANNOUNCEMENT BUTTON INSIDE TIDE METER */}
+          {/* Compact Voice Button */}
           <TouchableOpacity
             activeOpacity={0.85}
             onPress={handleToggleVoiceAnnouncement}
@@ -1013,24 +1018,23 @@ export default function TideScreen() {
             ]}>
             <View style={styles.voiceMeterLeft}>
               <Text style={styles.voiceMeterSpeakerIcon}>{isSpeaking ? '⏹️' : '📢'}</Text>
-              <View style={styles.voiceMeterTextWrap}>
-                <Text style={[styles.voiceMeterMainTitle, { color: colors.voiceBtnTitle }]}>
-                  {isSpeaking ? t.stopVoice : t.listenVoice}
-                </Text>
-                <Text style={[styles.voiceMeterSubTitle, { color: colors.voiceBtnSub }]}>{t.langSubtitle}</Text>
-              </View>
+              <Text
+                numberOfLines={1}
+                style={[styles.voiceMeterMainTitle, { color: colors.voiceBtnTitle, flexShrink: 1 }]}>
+                {isSpeaking ? t.stopVoice : t.listenVoice}
+              </Text>
             </View>
             <View style={[styles.voicePlayPill, isSpeaking && styles.voicePlayPillActive]}>
               <Text style={styles.voicePlayPillText}>{isSpeaking ? 'STOP' : 'LISTEN'}</Text>
             </View>
           </TouchableOpacity>
 
-          {/* Water Level Gauge Bar (0.0m to maxScale) */}
+          {/* Water Level Gauge Bar */}
           <View style={styles.gaugeContainer}>
             <View style={styles.gaugeScaleRow}>
               <Text style={[styles.gaugeScaleText, { color: colors.textSecondary }]}>{t.minScale}</Text>
-              <Text style={[styles.gaugeScaleText, { color: colors.textSecondary }]}>{(maxScale / 2).toFixed(2)}m</Text>
-              <Text style={[styles.gaugeScaleText, { color: colors.textSecondary }]}>{maxScale.toFixed(1)}m (Spring)</Text>
+              <Text style={[styles.gaugeScaleText, { color: colors.textSecondary }]}>{(maxScale / 2).toFixed(1)}m</Text>
+              <Text style={[styles.gaugeScaleText, { color: colors.textSecondary }]}>{maxScale.toFixed(1)}m</Text>
             </View>
             <View style={[styles.gaugeTrack, { backgroundColor: colors.gaugeTrackBg }]}>
               <View
@@ -1044,11 +1048,6 @@ export default function TideScreen() {
               />
             </View>
           </View>
-
-          {/* Interaction Instruction Banner */}
-          <View style={styles.scrubHintBox}>
-            <Text style={[styles.scrubHintText, { color: colors.accentBlue }]}>{t.scrubHint}</Text>
-          </View>
         </View>
 
         {/* ========================================================================= */}
@@ -1058,6 +1057,7 @@ export default function TideScreen() {
           style={[
             styles.graphContainer,
             {
+              padding: isSmallDevice ? 12 : 16,
               backgroundColor: colors.chartCardBg,
               borderColor: colors.chartCardBorder,
               shadowColor: isNight ? '#00E5FF' : '#000',
@@ -1883,23 +1883,21 @@ const styles = StyleSheet.create({
     color: '#FFFFFF',
     fontSize: 13,
     fontWeight: '800',
-  },
-  sunMoonBtnText: {
-    color: '#FFFFFF',
-    fontSize: 13,
-    fontWeight: '800',
     letterSpacing: 0.2,
   },
 
   /* Date Row */
   dateRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
     justifyContent: 'space-between',
+    gap: 8,
     paddingVertical: 2,
   },
   dateBadgeWrap: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
     gap: 6,
   },
@@ -1954,13 +1952,16 @@ const styles = StyleSheet.create({
   },
   tideMeterHeaderRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
     justifyContent: 'space-between',
+    gap: 8,
   },
   tideMeterTitleWrap: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
+    flexShrink: 1,
   },
   tideMeterIcon: {
     fontSize: 18,
@@ -2189,8 +2190,10 @@ const styles = StyleSheet.create({
   },
   graphHeader: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
     justifyContent: 'space-between',
+    gap: 6,
     marginBottom: 4,
   },
   graphDateLabel: {
@@ -2248,13 +2251,16 @@ const styles = StyleSheet.create({
   },
   tideTitleRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
     justifyContent: 'space-between',
+    gap: 6,
   },
   tideTableTitle: {
     fontSize: 15.5,
     fontWeight: '900',
     letterSpacing: 0.2,
+    flexShrink: 1,
   },
   interactiveVoiceTag: {
     backgroundColor: 'rgba(0, 230, 118, 0.15)',
@@ -2279,8 +2285,10 @@ const styles = StyleSheet.create({
   },
   tideEventRowTouchable: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
     justifyContent: 'space-between',
+    gap: 8,
     paddingVertical: 10,
     paddingHorizontal: 12,
     borderRadius: 12,
@@ -2290,6 +2298,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 10,
     flex: 1,
+    minWidth: 160,
   },
   tideTypeIconWrap: {
     width: 32,
@@ -2388,6 +2397,7 @@ const styles = StyleSheet.create({
   },
   pickerCard: {
     width: '94%',
+    maxWidth: 480,
     borderRadius: 16,
     padding: 18,
     gap: 8,
@@ -2436,6 +2446,7 @@ const styles = StyleSheet.create({
   /* Gujarat Coastal Bandar Modal Styles */
   bandarModalCard: {
     width: '95%',
+    maxWidth: 560,
     maxHeight: '88%',
     borderRadius: 20,
     borderWidth: 1.5,

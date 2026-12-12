@@ -25,7 +25,8 @@
         "ACCESS_FINE_LOCATION"
       ],
       "predictiveBackGestureEnabled": false,
-      "package": "com.ak2424.gpspro"
+      "package": "com.ak2424.gpspro",
+      "versionCode": 1
     },
     "web": {
       "output": "static",
@@ -39,6 +40,12 @@
           "backgroundColor": "#208AEF",
           "image": "./assets/images/splash-icon.png",
           "imageWidth": 76
+        }
+      ],
+      [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "GPS Pro needs your location for marine navigation, vessel heading, and compass direction."
         }
       ],
       "expo-secure-store"

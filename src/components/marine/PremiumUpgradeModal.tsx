@@ -1,3 +1,4 @@
+import { APP_CONFIG } from '@/constants/appConfig';
 import { AuthStore } from '@/services/authStore';
 import { SettingsStore } from '@/services/settingsStore';
 import {
@@ -9,6 +10,7 @@ import {
 import { useRouter } from 'expo-router';
 import React, { useEffect, useState } from 'react';
 import {
+  Alert,
   Linking,
   Modal,
   Platform,
@@ -38,8 +40,7 @@ export const PremiumUpgradeModal: React.FC<PremiumUpgradeModalProps> = ({
   const router = useRouter();
   const [selectedPlan, setSelectedPlan] = useState<'yearly' | 'monthly' | 'lifetime'>('yearly');
   const [flowStep, setFlowStep] = useState<FlowStep>('select_plan');
-  const [lastTx, setLastTx] = useState<PlanTransaction | null>(null);
-  const [selectedPaymentMethod, setSelectedPaymentMethod] = useState<string>('upi');
+  const [lastTx] = useState<PlanTransaction | null>(null);
   const [isProcessing, setIsProcessing] = useState<boolean>(false);
   const [plans, setPlans] = useState<SubscriptionPlanInfo[]>(() => SubscriptionStore.getPlans());
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
@@ -88,33 +89,19 @@ export const PremiumUpgradeModal: React.FC<PremiumUpgradeModalProps> = ({
     setFlowStep('checkout');
   };
 
-  const handleSimulateSuccess = async () => {
+  const handleVerifyPlaySubscription = async () => {
     if (isProcessing) return;
     setIsProcessing(true);
-    const res = await SubscriptionStore.processPayment(selectedPlan, selectedPaymentMethod, 'success');
+    const updated = await SubscriptionStore.syncFromServer();
     setIsProcessing(false);
-    if (res.tx) {
-      setLastTx(res.tx);
+    if (updated.isSubscribed) {
       setFlowStep('success');
-    } else {
-      setFlowStep('failed');
+      return;
     }
-  };
-
-  const handleSimulateFailure = async () => {
-    if (isProcessing) return;
-    setIsProcessing(true);
-    const res = await SubscriptionStore.processPayment(
-      selectedPlan,
-      selectedPaymentMethod,
-      'failed',
-      'Bank UPI Gateway timed out. Payment was not deducted.'
+    Alert.alert(
+      'Google Play Billing Required',
+      'To unlock Pro directly on Google Play, link your Play Console subscription product IDs via RevenueCat / expo-iap in your signed EAS build. If you already activated a plan on your account, make sure you are online and tap Sync Subscription Status again.'
     );
-    setIsProcessing(false);
-    if (res.tx) {
-      setLastTx(res.tx);
-    }
-    setFlowStep('failed');
   };
 
   const handleFinishSuccess = () => {
@@ -134,13 +121,27 @@ export const PremiumUpgradeModal: React.FC<PremiumUpgradeModalProps> = ({
   };
 
   const handleWhatsAppHelp = () => {
+    if (!APP_CONFIG.supportWhatsapp) {
+      Alert.alert(
+        'Support Not Configured',
+        'Set EXPO_PUBLIC_SUPPORT_WHATSAPP before Play Store release.'
+      );
+      return;
+    }
     Linking.openURL(
-      'https://wa.me/919876543210?text=Hi%20GPS%20Pro%20Support,%20I%20need%20help%20with%20Marine%20Plan%20Recharge'
+      `https://wa.me/${APP_CONFIG.supportWhatsapp}?text=Hi%20GPS%20Pro%20Support,%20I%20need%20help%20with%20Marine%20Plan%20Recharge`
     ).catch(() => {});
   };
 
   const handleCallHelp = () => {
-    Linking.openURL('tel:+919876543210').catch(() => {});
+    if (!APP_CONFIG.supportPhone) {
+      Alert.alert(
+        'Support Not Configured',
+        'Set EXPO_PUBLIC_SUPPORT_PHONE before Play Store release.'
+      );
+      return;
+    }
+    Linking.openURL(`tel:${APP_CONFIG.supportPhone}`).catch(() => {});
   };
 
   const colors = nightMode
@@ -636,82 +637,65 @@ export const PremiumUpgradeModal: React.FC<PremiumUpgradeModalProps> = ({
               </View>
             </View>
 
-            {/* Simulated Payment Modes */}
+            {/* Google Play Billing Method */}
             <Text style={[styles.sectionHeading, { color: colors.textPrimary }]}>
-              SELECT PAYMENT METHOD
+              GOOGLE PLAY IN-APP BILLING
             </Text>
 
             <View style={styles.paymentMethodsWrap}>
-              {[
-                { id: 'upi', icon: '📱', name: 'Instant UPI (Google Pay, PhonePe, Paytm)' },
-                { id: 'card', icon: '💳', name: 'Credit / Debit Card (Visa, RuPay, MasterCard)' },
-                { id: 'netbanking', icon: '🏦', name: 'Net Banking (All Indian Coastal Banks)' },
-                { id: 'googleplay', icon: '▶️', name: 'Google Play Store In-App Billing' },
-              ].map((pm) => (
-                <TouchableOpacity
-                  key={pm.id}
-                  activeOpacity={0.8}
-                  onPress={() => setSelectedPaymentMethod(pm.id)}
-                  style={[
-                    styles.paymentMethodOption,
-                    {
-                      backgroundColor:
-                        selectedPaymentMethod === pm.id
-                          ? colors.planSelectedBg
-                          : colors.featureCardBg,
-                      borderColor:
-                        selectedPaymentMethod === pm.id
-                          ? colors.planSelectedBorder
-                          : colors.border,
-                    },
-                  ]}>
-                  <Text style={styles.pmIcon}>{pm.icon}</Text>
-                  <Text style={[styles.pmName, { color: colors.textPrimary }]}>{pm.name}</Text>
-                  <View style={styles.radioCircle}>
-                    {selectedPaymentMethod === pm.id && (
-                      <View style={[styles.radioDot, { backgroundColor: colors.cyan }]} />
-                    )}
-                  </View>
-                </TouchableOpacity>
-              ))}
+              <View
+                style={[
+                  styles.paymentMethodOption,
+                  {
+                    backgroundColor: colors.planSelectedBg,
+                    borderColor: colors.planSelectedBorder,
+                  },
+                ]}>
+                <Text style={styles.pmIcon}>▶️</Text>
+                <Text style={[styles.pmName, { color: colors.textPrimary }]}>
+                  Google Play Store Subscription / UPI / Card
+                </Text>
+                <View style={styles.radioCircle}>
+                  <View style={[styles.radioDot, { backgroundColor: colors.cyan }]} />
+                </View>
+              </View>
             </View>
 
-            {/* Gateway Simulation Demo Box */}
-            <View style={[styles.simNoticeBox, { backgroundColor: nightMode ? '#1E293B' : '#FEF3C7', borderColor: colors.gold }]}>
-              <Text style={styles.simNoticeEmoji}>🧪</Text>
+            {/* Google Play Store Billing Notice */}
+            <View style={[styles.simNoticeBox, { backgroundColor: nightMode ? '#1E293B' : '#EFF6FF', borderColor: colors.cyan }]}>
+              <Text style={styles.simNoticeEmoji}>🛡️</Text>
               <View style={{ flex: 1 }}>
                 <Text style={[styles.simNoticeHeading, { color: colors.textPrimary }]}>
-                  Payment Gateway Simulator (Demo Mode)
+                  Verified Store & Cloud License Check
                 </Text>
                 <Text style={[styles.simNoticeDesc, { color: colors.textSecondary }]}>
-                  Test both payment outcomes below. Payment Gateway API will connect here in production.
+                  In-app purchases are billed securely through Google Play Billing. If your license was activated, tap Verify & Activate below while online.
                 </Text>
               </View>
             </View>
 
-            {/* Test Action Buttons */}
+            {/* Billing & Support Action Buttons */}
             <View style={styles.simButtonsCol}>
               <TouchableOpacity
                 activeOpacity={0.85}
                 disabled={isProcessing}
-                onPress={() => void handleSimulateSuccess()}
+                onPress={() => void handleVerifyPlaySubscription()}
                 style={[styles.simSuccessBtn, { backgroundColor: '#10B981', opacity: isProcessing ? 0.65 : 1 }]}>
                 <Text style={styles.simActionBtnText}>
-                  {isProcessing ? 'PROCESSING...' : '✅ SIMULATE PAYMENT SUCCESS'}
+                  {isProcessing ? 'CHECKING LICENSE...' : '🔄 VERIFY & SYNC SUBSCRIPTION'}
                 </Text>
                 <Text style={styles.simActionBtnSubText}>
-                  Test successful activation, receipt, and unlocked state
+                  Sync active Pro subscription status from Google Play / cloud
                 </Text>
               </TouchableOpacity>
 
               <TouchableOpacity
                 activeOpacity={0.85}
-                disabled={isProcessing}
-                onPress={() => void handleSimulateFailure()}
-                style={[styles.simFailBtn, { backgroundColor: '#EF4444', opacity: isProcessing ? 0.65 : 1 }]}>
-                <Text style={styles.simActionBtnText}>❌ SIMULATE PAYMENT FAILURE / REJECT</Text>
+                onPress={handleWhatsAppHelp}
+                style={[styles.simFailBtn, { backgroundColor: '#0284C7' }]}>
+                <Text style={styles.simActionBtnText}>💬 CONTACT MARINE SUPPORT</Text>
                 <Text style={styles.simActionBtnSubText}>
-                  Test bank decline, error handling, and retry UI
+                  Need assistance restoring or upgrading your vessel license?
                 </Text>
               </TouchableOpacity>
 

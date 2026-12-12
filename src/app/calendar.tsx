@@ -28,6 +28,7 @@ import {
   TextInput,
   TouchableOpacity,
   TouchableWithoutFeedback,
+  useWindowDimensions,
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -581,6 +582,16 @@ export function generateMonthCalendarDays(
 
 export default function CalendarScreen() {
   const router = useRouter();
+  const { width: windowWidth } = useWindowDimensions();
+  const isSmallDevice = windowWidth < 360;
+  const responsivePadding = isSmallDevice ? 10 : windowWidth < 480 ? 14 : 16;
+  const containerMaxWidth = 680;
+  const effectiveWidth = Math.min(windowWidth, containerMaxWidth);
+  const calendarInnerWidth = Math.max(240, effectiveWidth - responsivePadding * 2 - 28);
+  const gridGap = isSmallDevice ? 3 : 5;
+  const dayCellWidth = Math.floor((calendarInnerWidth - gridGap * 6 - 2) / 7);
+  const dayCellHeight = isSmallDevice ? 42 : windowWidth >= 600 ? 54 : 48;
+  const dynamicMoonSize = Math.min(240, Math.max(170, Math.round(effectiveWidth * 0.52)));
 
   // Settings
   const [isNight, setIsNight] = useState<boolean>(() => SettingsStore.isNightMode());
@@ -941,7 +952,15 @@ export default function CalendarScreen() {
       </View>
 
       <ScrollView
-        contentContainerStyle={styles.scrollContent}
+        contentContainerStyle={[
+          styles.scrollContent,
+          {
+            paddingHorizontal: responsivePadding,
+            maxWidth: containerMaxWidth,
+            width: '100%',
+            alignSelf: 'center',
+          },
+        ]}
         showsVerticalScrollIndicator={false}>
 
         {/* 1. PORT SELECTION DROPDOWN (Matches Home Screen) */}
@@ -1003,16 +1022,19 @@ export default function CalendarScreen() {
               <View style={styles.monthTitleCenter}>
                 <View style={styles.monthTitleRow}>
                   <Text style={styles.monthBadgeEmoji}>🌊</Text>
-                  <Text style={[styles.monthTitleText, { color: colors.textPrimary }]}>
+                  <Text
+                    numberOfLines={1}
+                    adjustsFontSizeToFit
+                    style={[
+                      styles.monthTitleText,
+                      { color: colors.textPrimary, fontSize: isSmallDevice ? 15 : 18 },
+                    ]}>
                     {language === 'Gujarati'
                       ? `${MONTH_NAMES.Gujarati[currentMonth]} ${toGujaratiDigits(currentYear)}`
                       : language === 'Hindi'
                         ? `${MONTH_NAMES.Hindi[currentMonth]} ${toHindiDigits(currentYear)}`
                         : `${MONTH_NAMES.English[currentMonth]} ${currentYear}`}
                   </Text>
-                  <View style={styles.marineBadge}>
-                    <Text style={styles.marineBadgeText}>{selectedPort.name.toUpperCase()} TIDES</Text>
-                  </View>
                 </View>
                 <Text style={[styles.monthSubtitle, { color: colors.textSecondary }]}>
                   {language === 'Gujarati'
@@ -1062,10 +1084,15 @@ export default function CalendarScreen() {
           </View>
 
           {/* Days Grid */}
-          <View style={styles.daysGrid}>
+          <View style={[styles.daysGrid, { gap: gridGap }]}>
             {monthDays.map((item, index) => {
               if (!item) {
-                return <View key={`empty-${index}`} style={styles.dayCellEmpty} />;
+                return (
+                  <View
+                    key={`empty-${index}`}
+                    style={[styles.dayCellEmpty, { width: dayCellWidth, height: dayCellHeight }]}
+                  />
+                );
               }
 
               const isSelected = validSelectedDay === item.day;
@@ -1085,7 +1112,11 @@ export default function CalendarScreen() {
                   onPress={() => handleSelectDay(item.day)}
                   style={[
                     styles.dayCell,
-                    { backgroundColor: isNight ? '#1E293B' : '#F1F5F9' },
+                    {
+                      width: dayCellWidth,
+                      height: dayCellHeight,
+                      backgroundColor: isNight ? '#1E293B' : '#F1F5F9',
+                    },
                     isPoonam && styles.dayCellPoonam,
                     isAmas && styles.dayCellAmas,
                     isBaras && styles.dayCellBaras,
@@ -1228,7 +1259,7 @@ export default function CalendarScreen() {
               <DynamicMoonView
                 phase={astroMoon.phase}
                 illumination={astroMoon.illumination}
-                size={MOON_SIZE}
+                size={dynamicMoonSize}
               />
             </TouchableOpacity>
 
@@ -1358,9 +1389,9 @@ export default function CalendarScreen() {
               <Text style={[styles.timeBoxLabel, { color: colors.textSecondary }]}>Port Moonrise</Text>
               <Text style={[styles.timeBoxVal, { color: '#F59E0B' }]}>{effectiveMoonRise}</Text>
               <Text style={[styles.timeBoxSub, { color: colors.textSecondary }]}>
-                {selectedPort.moonOffsetMin + moonRiseOffset === 0
+                {(selectedPort.moonOffsetMin ?? 0) + moonRiseOffset === 0
                   ? 'Base'
-                  : `${selectedPort.moonOffsetMin + moonRiseOffset > 0 ? '+' : ''}${selectedPort.moonOffsetMin + moonRiseOffset}m`}
+                  : `${(selectedPort.moonOffsetMin ?? 0) + moonRiseOffset > 0 ? '+' : ''}${(selectedPort.moonOffsetMin ?? 0) + moonRiseOffset}m`}
               </Text>
             </View>
 
@@ -1370,9 +1401,9 @@ export default function CalendarScreen() {
               <Text style={[styles.timeBoxLabel, { color: colors.textSecondary }]}>Port Moonset</Text>
               <Text style={[styles.timeBoxVal, { color: '#F59E0B' }]}>{effectiveMoonSet}</Text>
               <Text style={[styles.timeBoxSub, { color: colors.textSecondary }]}>
-                {selectedPort.moonOffsetMin + moonSetOffset === 0
+                {(selectedPort.moonOffsetMin ?? 0) + moonSetOffset === 0
                   ? 'Base'
-                  : `${selectedPort.moonOffsetMin + moonSetOffset > 0 ? '+' : ''}${selectedPort.moonOffsetMin + moonSetOffset}m`}
+                  : `${(selectedPort.moonOffsetMin ?? 0) + moonSetOffset > 0 ? '+' : ''}${(selectedPort.moonOffsetMin ?? 0) + moonSetOffset}m`}
               </Text>
             </View>
           </View>
@@ -1881,6 +1912,7 @@ const styles = StyleSheet.create({
   monthTitleCenter: {
     alignItems: 'center',
     flex: 1,
+    paddingHorizontal: 6,
     gap: 3,
   },
   jumpTodayBtn: {
@@ -1901,7 +1933,9 @@ const styles = StyleSheet.create({
   monthTitleRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
+    justifyContent: 'center',
+    flexWrap: 'wrap',
+    gap: 6,
   },
   monthBadgeEmoji: {
     fontSize: 18,
@@ -1910,22 +1944,13 @@ const styles = StyleSheet.create({
     fontSize: 18,
     fontWeight: '900',
     letterSpacing: 0.3,
-  },
-  marineBadge: {
-    backgroundColor: '#00E676',
-    paddingHorizontal: 6,
-    paddingVertical: 1.5,
-    borderRadius: 6,
-  },
-  marineBadgeText: {
-    fontSize: 9,
-    fontWeight: '900',
-    color: '#052E16',
-    letterSpacing: 0.5,
+    flexShrink: 1,
+    textAlign: 'center',
   },
   monthSubtitle: {
     fontSize: 12,
     fontWeight: '500',
+    textAlign: 'center',
   },
   weekDaysRow: {
     flexDirection: 'row',
@@ -2034,8 +2059,10 @@ const styles = StyleSheet.create({
   },
   legendRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     justifyContent: 'space-around',
-    paddingTop: 4,
+    gap: 8,
+    paddingTop: 6,
     borderTopWidth: 1,
     borderTopColor: 'rgba(128, 128, 128, 0.1)',
   },
@@ -2066,9 +2093,10 @@ const styles = StyleSheet.create({
   },
   detailHeaderRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     justifyContent: 'space-between',
     alignItems: 'flex-start',
-    gap: 10,
+    gap: 8,
   },
   detailHeaderLeft: {
     flex: 1,
@@ -2230,16 +2258,18 @@ const styles = StyleSheet.create({
     borderColor: 'rgba(255, 255, 255, 0.35)',
   },
   moonScalePill: {
-    paddingHorizontal: 16,
+    paddingHorizontal: 14,
     paddingVertical: 7,
     borderRadius: 16,
+    maxWidth: '100%',
     alignItems: 'center',
     justifyContent: 'center',
   },
   moonScalePillText: {
     fontSize: 12,
     fontWeight: '800',
-    letterSpacing: 0.5,
+    letterSpacing: 0.4,
+    textAlign: 'center',
   },
   tapHintText: {
     fontSize: 11,
@@ -2249,12 +2279,14 @@ const styles = StyleSheet.create({
   },
   astroMetricsRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     justifyContent: 'space-between',
     width: '100%',
     gap: 8,
   },
   astroMetricChip: {
     flex: 1,
+    minWidth: 88,
     alignItems: 'center',
     justifyContent: 'center',
     paddingVertical: 8,
@@ -2291,11 +2323,13 @@ const styles = StyleSheet.create({
   },
   solunarRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     gap: 8,
     marginTop: 4,
   },
   solunarBox: {
     flex: 1,
+    minWidth: 130,
     padding: 10,
     borderRadius: 12,
     gap: 2,

@@ -279,21 +279,7 @@ class MarineVoiceService {
     this.speak(msg, activeLang);
   }
 
-  /**
-   * Immediately stops any active voice speech playback.
-   */
-  public stop() {
-    if (ExpoSpeech && typeof ExpoSpeech.stop === 'function') {
-      try {
-        ExpoSpeech.stop();
-      } catch { }
-    }
-    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-      try {
-        window.speechSynthesis.cancel();
-      } catch { }
-    }
-  }
+
 
   public announceWeather(options: {
     portNameEn: string;

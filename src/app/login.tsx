@@ -12,6 +12,7 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
+import { PrivacyPolicyModal } from '@/components/marine/PrivacyPolicyModal';
 import { AuthStore } from '@/services/authStore';
 import { SettingsStore } from '@/services/settingsStore';
 
@@ -20,6 +21,7 @@ export default function LoginScreen() {
   const [nightMode, setNightMode] = useState<boolean>(SettingsStore.isNightMode());
   const [isSigningIn, setIsSigningIn] = useState<boolean>(false);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [privacyVisible, setPrivacyVisible] = useState<boolean>(false);
   const [revokedNotice, setRevokedNotice] = useState<string | null>(
     () => AuthStore.getAuth().sessionRevokedReason
   );
@@ -227,6 +229,13 @@ export default function LoginScreen() {
           <Text style={[styles.footerNoteText, { color: themeColors.textSecondary }]}>
             Compliant with Gujarat Maritime Board & Indian EEZ Navigation Rules
           </Text>
+          <TouchableOpacity
+            onPress={() => setPrivacyVisible(true)}
+            style={{ marginTop: 8, paddingVertical: 4, paddingHorizontal: 10 }}>
+            <Text style={[styles.footerNoteText, { color: themeColors.accentCyan, textDecorationLine: 'underline' }]}>
+              Privacy Policy & Terms of Service
+            </Text>
+          </TouchableOpacity>
           {devRedirectUri && (
             <Text style={[styles.footerNoteText, { color: themeColors.textSecondary, marginTop: 6 }]}>
               Dev Redirect URI: {devRedirectUri}
@@ -235,6 +244,12 @@ export default function LoginScreen() {
           )}
         </View>
       </ScrollView>
+
+      <PrivacyPolicyModal
+        visible={privacyVisible}
+        nightMode={nightMode}
+        onClose={() => setPrivacyVisible(false)}
+      />
     </SafeAreaView>
   );
 }

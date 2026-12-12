@@ -7,7 +7,9 @@ import {
   formatNauticalLon,
 } from '@/services/gpsService';
 import { SettingsStore, SpeechLanguage } from '@/services/settingsStore';
+import { StoredTrackItem, StoredTrackPoint, TrackStore } from '@/services/trackStore';
 import { VoiceService } from '@/services/voiceService';
+import { buildTrackGpx, parseGpxXml } from '@/utils/gpx';
 import { useRouter } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -29,24 +31,8 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 
 const { width: SCREEN_WIDTH } = Dimensions.get('window');
 
-export interface TrackPoint {
-  lat: number;
-  lon: number;
-  time: string;
-  speedKnots?: number;
-}
-
-export interface TrackItem {
-  id: number;
-  name: string;
-  color: string;
-  pointsCount: number;
-  distanceKm: number;
-  date: string;
-  duration?: string;
-  avgSpeedKnots?: number;
-  points?: TrackPoint[];
-}
+export type TrackPoint = StoredTrackPoint;
+export type TrackItem = StoredTrackItem;
 
 export const AVAILABLE_COLORS = [
   { hex: '#00E676', name: 'Radar Green', code: 'GN' },
@@ -163,44 +149,6 @@ const UI_TEXT = {
   },
 };
 
-function generateGpxXml(track: TrackItem): string {
-  const pointsXml =
-    track.points && track.points.length > 0
-      ? track.points
-          .map(
-            (p) => `      <trkpt lat="${p.lat.toFixed(6)}" lon="${p.lon.toFixed(6)}">
-        <time>${p.time}</time>
-        ${p.speedKnots ? `<speed>${(p.speedKnots * 0.514444).toFixed(2)}</speed>` : ''}
-      </trkpt>`
-          )
-          .join('\n')
-      : `      <trkpt lat="20.900000" lon="70.366667">
-        <time>${track.date}T10:00:00Z</time>
-      </trkpt>
-      <trkpt lat="20.920000" lon="70.380000">
-        <time>${track.date}T10:30:00Z</time>
-      </trkpt>`;
-
-  return `<?xml version="1.0" encoding="UTF-8"?>
-<gpx version="1.1" creator="GpsPro Marine Navigator" xmlns="http://www.topografix.com/GPX/1/1">
-  <metadata>
-    <name>${track.name}</name>
-    <desc>Marine Vessel Track recorded with GpsPro</desc>
-    <time>${new Date().toISOString()}</time>
-  </metadata>
-  <trk>
-    <name>${track.name}</name>
-    <extensions>
-      <lineColor>${track.color}</lineColor>
-      <distanceKm>${track.distanceKm}</distanceKm>
-    </extensions>
-    <trkseg>
-${pointsXml}
-    </trkseg>
-  </trk>
-</gpx>`;
-}
-
 export default function TrackRecorderScreen() {
   const router = useRouter();
 
@@ -222,14 +170,35 @@ export default function TrackRecorderScreen() {
   const [selectedColor, setSelectedColor] = useState<string>('#00E676');
 
   // Track Recording State
+  const [tracks, setTracks] = useState<TrackItem[]>(() => TrackStore.getTracks());
   const [isRecording, setIsRecording] = useState<boolean>(false);
   const [isPaused, setIsPaused] = useState<boolean>(false);
-  const [currentTrackName, setCurrentTrackName] = useState<string>('Track 3');
+  const [currentTrackName, setCurrentTrackName] = useState<string>(
+    () => `Track ${TrackStore.getTracks().length + 1}`
+  );
   const [recordingSeconds, setRecordingSeconds] = useState<number>(0);
   const [recordedDistanceKm, setRecordedDistanceKm] = useState<number>(0);
   const [recordedPointsCount, setRecordedPointsCount] = useState<number>(0);
   const recordedPointsRef = useRef<TrackPoint[]>([]);
   const lastRecordedCoordRef = useRef<{ lat: number; lon: number } | null>(null);
+  const isRecordingRef = useRef<boolean>(false);
+  const isPausedRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    isRecordingRef.current = isRecording;
+  }, [isRecording]);
+
+  useEffect(() => {
+    isPausedRef.current = isPaused;
+  }, [isPaused]);
+
+  useEffect(() => {
+    void TrackStore.ensureInitialized();
+    const unsubTracks = TrackStore.subscribe((list) => {
+      setTracks(list);
+    });
+    return unsubTracks;
+  }, []);
 
   // Live GPS Telemetry
   const [liveGps, setLiveGps] = useState<LocationTelemetry | null>(() => GpsService.getLastTelemetry());
@@ -244,7 +213,7 @@ export default function TrackRecorderScreen() {
       setLiveGps(telemetry);
 
       // If active recording and not paused, accumulate track point and distance
-      if (isRecording && !isPaused) {
+      if (isRecordingRef.current && !isPausedRef.current) {
         const nowIso = new Date().toISOString();
         const pt: TrackPoint = {
           lat: telemetry.latitude,
@@ -276,7 +245,7 @@ export default function TrackRecorderScreen() {
     return () => {
       GpsService.stopLocationTracking();
     };
-  }, [isRecording, isPaused]);
+  }, []);
 
   // Elapsed recording timer
   useEffect(() => {
@@ -299,30 +268,6 @@ export default function TrackRecorderScreen() {
     return `${hrs > 0 ? String(hrs).padStart(2, '0') + ':' : ''}${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
   };
 
-  // Saved Tracks Database
-  const [tracks, setTracks] = useState<TrackItem[]>([
-    {
-      id: 1,
-      name: 'Track 1 - Veraval Channel Route',
-      color: '#00E676',
-      pointsCount: 142,
-      distanceKm: 4.8,
-      date: '2026-09-22',
-      duration: '45m 12s',
-      avgSpeedKnots: 6.4,
-    },
-    {
-      id: 2,
-      name: 'Track 2 - Deep Sea Trawl #4',
-      color: '#00E5FF',
-      pointsCount: 98,
-      distanceKm: 3.2,
-      date: '2026-09-24',
-      duration: '32m 04s',
-      avgSpeedKnots: 5.8,
-    },
-  ]);
-
   // Search Filter
   const [searchQuery, setSearchQuery] = useState<string>('');
 
@@ -342,6 +287,10 @@ export default function TrackRecorderScreen() {
   // Palette Modal
   const [paletteModalVisible, setPaletteModalVisible] = useState<boolean>(false);
   const [paletteTrack, setPaletteTrack] = useState<TrackItem | null>(null);
+
+  // Real GPX Import Modal
+  const [importModalVisible, setImportModalVisible] = useState<boolean>(false);
+  const [importGpxText, setImportGpxText] = useState<string>('');
 
   // Start Track Recording
   const handleStartTrack = () => {
@@ -399,31 +348,33 @@ export default function TrackRecorderScreen() {
   };
 
   // Stop & Save Track
-  const handleStopTrack = () => {
+  const handleStopTrack = async () => {
     if (!isRecording) return;
 
     setIsRecording(false);
     setIsPaused(false);
 
-    const finalDistance = recordedDistanceKm > 0 ? recordedDistanceKm : 1.2;
-    const finalPoints = recordedPointsCount > 0 ? recordedPointsCount : 24;
+    const pointsSnapshot = [...recordedPointsRef.current];
+    const finalDistance = Number(recordedDistanceKm.toFixed(2));
+    const finalPoints = pointsSnapshot.length > 0 ? pointsSnapshot.length : recordedPointsCount;
     const finalDuration = formatTime(recordingSeconds);
-    const avgSpeed = recordingSeconds > 0 ? (finalDistance / (recordingSeconds / 3600)) * 0.539957 : 6.0;
+    const avgSpeed =
+      recordingSeconds > 0 && finalDistance > 0
+        ? Number(((finalDistance / (recordingSeconds / 3600)) * 0.539957).toFixed(1))
+        : 0;
 
-    const newTrack: TrackItem = {
-      id: tracks.length + 1,
+    const newTrack = await TrackStore.addTrack({
       name: currentTrackName.trim() || `Track ${tracks.length + 1}`,
       color: selectedColor,
       pointsCount: finalPoints,
-      distanceKm: Number(finalDistance.toFixed(2)),
+      distanceKm: finalDistance,
       date: new Date().toISOString().split('T')[0],
       duration: finalDuration,
-      avgSpeedKnots: Number(avgSpeed.toFixed(1)),
-      points: [...recordedPointsRef.current],
-    };
+      avgSpeedKnots: avgSpeed,
+      points: pointsSnapshot,
+    });
 
-    setTracks([newTrack, ...tracks]);
-    setCurrentTrackName(`Track ${tracks.length + 2}`);
+    setCurrentTrackName(`Track ${newTrack.id + 1}`);
 
     VoiceService.speak(
       language === 'Gujarati'
@@ -440,48 +391,52 @@ export default function TrackRecorderScreen() {
     );
   };
 
-  // Import GPX Simulation / Picker
-  const handleImportGpx = () => {
+  // Open Real GPX XML Import Modal
+  const handleImportGpx = async () => {
+    setImportGpxText('');
+    if (Platform.OS === 'web' && typeof navigator !== 'undefined' && navigator.clipboard?.readText) {
+      try {
+        const clip = await navigator.clipboard.readText();
+        if (clip && clip.includes('<gpx')) {
+          setImportGpxText(clip);
+        }
+      } catch {
+        // Ignore clipboard permission denial
+      }
+    }
+    setImportModalVisible(true);
+  };
+
+  const handleConfirmImportGpx = async () => {
+    const parsed = parseGpxXml(importGpxText);
+    if (parsed.tracks.length === 0) {
+      Alert.alert(
+        'No Track Found',
+        'Paste valid GPX 1.1 XML containing at least one <trkpt lat="..." lon="..."> point.'
+      );
+      return;
+    }
+
+    let importedCount = 0;
+    for (const trk of parsed.tracks) {
+      await TrackStore.addTrack({
+        name: trk.name,
+        color: selectedColor,
+        pointsCount: trk.points.length,
+        distanceKm: trk.distanceKm,
+        date: new Date().toISOString().split('T')[0],
+        duration: '--',
+        avgSpeedKnots: 0,
+        points: trk.points,
+      });
+      importedCount++;
+    }
+
+    setImportModalVisible(false);
+    setImportGpxText('');
     Alert.alert(
-      'Import Marine GPX 📥',
-      'Select a route from device memory or onboard storage:',
-      [
-        {
-          text: 'Harbor_Approach_South.gpx',
-          onPress: () => {
-            const imported: TrackItem = {
-              id: tracks.length + 1,
-              name: 'Imported: Harbor Approach South',
-              color: '#00E5FF',
-              pointsCount: 284,
-              distanceKm: 9.6,
-              date: new Date().toISOString().split('T')[0],
-              duration: '1h 12m',
-              avgSpeedKnots: 7.2,
-            };
-            setTracks([imported, ...tracks]);
-            Alert.alert('GPX Route Imported ✅', 'Successfully imported 284 navigational track points.');
-          },
-        },
-        {
-          text: 'DeepSea_Fishing_WaypointTrack.gpx',
-          onPress: () => {
-            const imported: TrackItem = {
-              id: tracks.length + 1,
-              name: 'Imported: DeepSea Trawl #8',
-              color: '#FFD600',
-              pointsCount: 412,
-              distanceKm: 14.8,
-              date: new Date().toISOString().split('T')[0],
-              duration: '1h 55m',
-              avgSpeedKnots: 6.8,
-            };
-            setTracks([imported, ...tracks]);
-            Alert.alert('GPX Route Imported ✅', 'Successfully imported 412 navigational track points.');
-          },
-        },
-        { text: 'Cancel', style: 'cancel' },
-      ]
+      'GPX Route Imported ✅',
+      `Successfully imported ${importedCount} track(s) with real coordinates.`
     );
   };
 
@@ -492,11 +447,9 @@ export default function TrackRecorderScreen() {
     setRenameModalVisible(true);
   };
 
-  const handleSaveRename = () => {
+  const handleSaveRename = async () => {
     if (!renameInput.trim() || !editingTrack) return;
-    setTracks((prev) =>
-      prev.map((t) => (t.id === editingTrack.id ? { ...t, name: renameInput.trim() } : t))
-    );
+    await TrackStore.updateTrack(editingTrack.id, { name: renameInput.trim() });
     setRenameModalVisible(false);
   };
 
@@ -506,18 +459,24 @@ export default function TrackRecorderScreen() {
     setPaletteModalVisible(true);
   };
 
-  const handleSelectTrackColor = (c: string) => {
+  const handleSelectTrackColor = async (c: string) => {
     if (!paletteTrack) return;
-    setTracks((prev) =>
-      prev.map((t) => (t.id === paletteTrack.id ? { ...t, color: c } : t))
-    );
+    await TrackStore.updateTrack(paletteTrack.id, { color: c });
     setPaletteModalVisible(false);
   };
 
   // Export GPX
   const handleExportGpx = async (item: TrackItem) => {
+    const gpxContent = buildTrackGpx(item);
     try {
-      const gpxContent = generateGpxXml(item);
+      if (Platform.OS === 'web' && typeof navigator !== 'undefined' && navigator.clipboard) {
+        await navigator.clipboard.writeText(gpxContent);
+        Alert.alert(
+          'GPX Exported 📤',
+          `Copied GPX XML for "${item.name}" (${item.pointsCount} points) to clipboard.`
+        );
+        return;
+      }
       await Share.share({
         title: `${item.name}.gpx`,
         message: gpxContent,
@@ -525,7 +484,7 @@ export default function TrackRecorderScreen() {
     } catch {
       Alert.alert(
         'Export GPX File 📤',
-        `Track "${item.name}" exported.\nFormat: Marine GPX 1.1\nPoints: ${item.pointsCount} • Distance: ${item.distanceKm} km`
+        `Track "${item.name}" generated.\nFormat: Marine GPX 1.1\nPoints: ${item.pointsCount} • Distance: ${item.distanceKm} km`
       );
     }
   };
@@ -541,7 +500,7 @@ export default function TrackRecorderScreen() {
           text: 'Delete',
           style: 'destructive',
           onPress: () => {
-            setTracks((prev) => prev.filter((t) => t.id !== item.id));
+            void TrackStore.deleteTrack(item.id);
           },
         },
       ]
@@ -1058,6 +1017,49 @@ export default function TrackRecorderScreen() {
                   style={[styles.modalCancelBtnWide, { backgroundColor: colors.pillBg }]}>
                   <Text style={[styles.modalBtnTextCancel, { color: colors.textSecondary }]}>Close</Text>
                 </TouchableOpacity>
+              </View>
+            </TouchableWithoutFeedback>
+          </View>
+        </TouchableWithoutFeedback>
+      </Modal>
+
+      {/* REAL GPX XML IMPORT MODAL */}
+      <Modal visible={importModalVisible} transparent animationType="fade">
+        <TouchableWithoutFeedback onPress={() => setImportModalVisible(false)}>
+          <View style={styles.modalBackdrop}>
+            <TouchableWithoutFeedback onPress={() => {}}>
+              <View style={[styles.modalCard, { backgroundColor: colors.cardBg, borderColor: colors.cardBorder }]}>
+                <Text style={[styles.modalTitle, { color: colors.textPrimary }]}>📥 Import GPX Track XML</Text>
+                <TextInput
+                  value={importGpxText}
+                  onChangeText={setImportGpxText}
+                  multiline
+                  numberOfLines={6}
+                  style={[
+                    styles.modalInput,
+                    {
+                      height: 130,
+                      textAlignVertical: 'top',
+                      color: colors.textPrimary,
+                      borderColor: isNight ? '#334155' : '#CBD5E1',
+                      backgroundColor: colors.pillBg,
+                    },
+                  ]}
+                  placeholder="Paste GPX 1.1 XML (<gpx>...<trkpt lat='...' lon='...'/></gpx>)"
+                  placeholderTextColor={colors.textSecondary}
+                />
+                <View style={styles.modalBtnRow}>
+                  <TouchableOpacity
+                    onPress={() => setImportModalVisible(false)}
+                    style={[styles.modalCancelBtn, { backgroundColor: colors.pillBg }]}>
+                    <Text style={[styles.modalBtnTextCancel, { color: colors.textSecondary }]}>Cancel</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    onPress={handleConfirmImportGpx}
+                    style={styles.modalSaveBtn}>
+                    <Text style={styles.modalBtnTextSave}>Import GPX</Text>
+                  </TouchableOpacity>
+                </View>
               </View>
             </TouchableWithoutFeedback>
           </View>

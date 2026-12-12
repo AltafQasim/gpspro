@@ -655,6 +655,75 @@ export class AuthStore {
     notify();
   }
 
+  static async deleteAccount(): Promise<{ ok: boolean; error?: string }> {
+    if (!currentAuth.isLoggedIn || !currentAuth.userId) {
+      return { ok: false, error: 'You must be signed in to delete your account.' };
+    }
+
+    const uid = currentAuth.userId;
+    detachRealtime();
+
+    try {
+      const { data, error } = await supabase.rpc('delete_user_account');
+      if (error || (data && data.ok === false)) {
+        return {
+          ok: false,
+          error:
+            error?.message ||
+            data?.error ||
+            'Could not delete account on server. Please connect to the internet and try again.',
+        };
+      }
+    } catch {
+      return {
+        ok: false,
+        error: 'Network error while deleting account. Please try again with internet access.',
+      };
+    }
+
+    // Clear all user-scoped local caches
+    if (!(Platform.OS === 'web' && typeof window === 'undefined')) {
+      try {
+        await AsyncStorage.multiRemove([
+          `gpspro_waypoints_v1_${uid}`,
+          `gpspro_waypoints_clear_v1_${uid}`,
+          `gpspro_settings_v1_${uid}`,
+          `gpspro_settings_pending_v1_${uid}`,
+          `gpspro_sub_v2_${uid}`,
+          `gpspro_tracks_v1_${uid}`,
+          `gpspro_catches_v1_${uid}`,
+        ]);
+      } catch {
+        // Ignore individual key cleanup errors
+      }
+    }
+
+    try {
+      await supabase.auth.signOut({ scope: 'local' });
+    } catch {
+      // Ignore local signOut cleanup errors
+    }
+    await clearAuthCache();
+
+    currentAuth = {
+      isInitialized: true,
+      isLoggedIn: false,
+      userId: null,
+      email: null,
+      phoneNumber: null,
+      userName: null,
+      avatarUrl: null,
+      createdAt: null,
+      serverClockOffsetMs: 0,
+      pendingProfileSync: false,
+      loginTime: null,
+      sessionRevokedReason: null,
+    };
+    notify();
+
+    return { ok: true };
+  }
+
   static subscribe(fn: (auth: AuthState) => void): () => void {
     listeners.add(fn);
     return () => {

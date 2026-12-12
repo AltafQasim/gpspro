@@ -190,6 +190,7 @@ export class GpsService {
           callback(telemetry);
         }
       );
+      return true;
     } catch {
       // Web Geolocation Fallback
       if (Platform.OS === 'web' && typeof navigator !== 'undefined' && navigator.geolocation) {

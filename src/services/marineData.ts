@@ -35,6 +35,7 @@ export interface MarinePortInfo {
   coords: string;
   lat: number;
   lon: number;
+  moonOffsetMin?: number;
   highSpringMax: number;
   tideCharacteristics: string;
   tideCharacteristicsGu: string;

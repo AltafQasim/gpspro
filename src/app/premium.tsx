@@ -1,5 +1,6 @@
 import { PremiumUpgradeModal } from '@/components/marine/PremiumUpgradeModal';
 import { BackButton } from '@/components/ui/back-button';
+import { APP_CONFIG } from '@/constants/appConfig';
 import { AuthStore } from '@/services/authStore';
 import { SettingsStore } from '@/services/settingsStore';
 import {
@@ -81,19 +82,36 @@ export default function PremiumScreen() {
   };
 
   const handleCallSupport = () => {
-    Linking.openURL('tel:+919876543210').catch(() => {
-      Alert.alert('Support Helpline', 'Contact Fishing RAHI Marine Support: +91 98765 43210');
+    if (!APP_CONFIG.supportPhone) {
+      Alert.alert(
+        'Support Not Configured',
+        'Set EXPO_PUBLIC_SUPPORT_PHONE before Play Store release.'
+      );
+      return;
+    }
+    Linking.openURL(`tel:${APP_CONFIG.supportPhone}`).catch(() => {
+      Alert.alert('Support Helpline', `Contact Support: ${APP_CONFIG.supportPhone}`);
     });
   };
 
   const handleWhatsAppSupport = () => {
-    Linking.openURL('https://wa.me/919876543210?text=Hi%20GPS%20Pro%20Support,%20I%20need%20assistance%20with%20Marine%20Plan%20Recharge').catch(() => {
-      Alert.alert('Support Helpline', 'Contact Fishing RAHI Marine Support: +91 98765 43210');
+    if (!APP_CONFIG.supportWhatsapp) {
+      Alert.alert(
+        'Support Not Configured',
+        'Set EXPO_PUBLIC_SUPPORT_WHATSAPP before Play Store release.'
+      );
+      return;
+    }
+    Linking.openURL(
+      `https://wa.me/${APP_CONFIG.supportWhatsapp}?text=Hi%20GPS%20Pro%20Support,%20I%20need%20assistance%20with%20Marine%20Plan%20Recharge`
+    ).catch(() => {
+      Alert.alert('Support Helpline', `Contact WhatsApp: ${APP_CONFIG.supportWhatsapp}`);
     });
   };
 
   const handleSendSms = () => {
-    Linking.openURL(`sms:+919876543210?body=User%20ID:%20${userId}`).catch(() => {});
+    if (!APP_CONFIG.supportPhone) return;
+    Linking.openURL(`sms:${APP_CONFIG.supportPhone}?body=User%20ID:%20${userId}`).catch(() => {});
   };
 
   const handleOpenUpgradeModal = () => {
