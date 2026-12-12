@@ -204,12 +204,16 @@ export default function TrackRecorderScreen() {
   const [liveGps, setLiveGps] = useState<LocationTelemetry | null>(() => GpsService.getLastTelemetry());
 
   useEffect(() => {
+    let active = true;
+    let unsubLocation: (() => void) | null = null;
+
     // Initial fetch
     const last = GpsService.getLastTelemetry();
     if (last) setLiveGps(last);
 
     // Watch position
     GpsService.startLocationTracking((telemetry) => {
+      if (!active) return;
       setLiveGps(telemetry);
 
       // If active recording and not paused, accumulate track point and distance
@@ -240,10 +244,14 @@ export default function TrackRecorderScreen() {
           lastRecordedCoordRef.current = { lat: telemetry.latitude, lon: telemetry.longitude };
         }
       }
+    }).then((unsub) => {
+      if (!active) unsub();
+      else unsubLocation = unsub;
     });
 
     return () => {
-      GpsService.stopLocationTracking();
+      active = false;
+      unsubLocation?.();
     };
   }, []);
 

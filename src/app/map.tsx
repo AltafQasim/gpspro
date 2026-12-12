@@ -326,7 +326,12 @@ export default function MarineMapScreen() {
 
   // Live GPS Sensor Integration with Gyroscope & Compass Heading
   useEffect(() => {
+    let active = true;
+    let unsubHeading: (() => void) | null = null;
+    let unsubLocation: (() => void) | null = null;
+
     GpsService.startHeadingTracking((headDeg) => {
+      if (!active) return;
       setHeading(headDeg);
       let diff = headDeg - (currentHeadingRef.current % 360);
       if (diff > 180) diff -= 360;
@@ -339,9 +344,13 @@ export default function MarineMapScreen() {
         duration: 250,
         useNativeDriver: true,
       }).start();
+    }).then((unsub) => {
+      if (!active) unsub();
+      else unsubHeading = unsub;
     });
 
     GpsService.startLocationTracking((loc) => {
+      if (!active) return;
       setSpeedKnots(loc.speedKnots);
       if (loc.latitude && loc.longitude) {
         setBoatLat(loc.latitude);
@@ -369,11 +378,15 @@ export default function MarineMapScreen() {
         setDistance(parseFloat(navCalc.distanceNmi) || 0);
         setBearing(typeof navCalc.bearing === 'number' ? navCalc.bearing : 0);
       }
+    }).then((unsub) => {
+      if (!active) unsub();
+      else unsubLocation = unsub;
     });
 
     return () => {
-      GpsService.stopHeadingTracking();
-      GpsService.stopLocationTracking();
+      active = false;
+      unsubHeading?.();
+      unsubLocation?.();
     };
   }, [isRecording, boatRotateAnim]);
 

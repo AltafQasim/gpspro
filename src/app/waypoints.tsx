@@ -16,7 +16,11 @@ import {
 } from '@/components/marine/WaypointIcons';
 import { BackButton } from '@/components/ui/back-button';
 import { AuthStore } from '@/services/authStore';
-import { GpsService } from '@/services/gpsService';
+import {
+  GpsService,
+  LocationTelemetry,
+  calculateNavDistanceAndBearing,
+} from '@/services/gpsService';
 import { SettingsStore } from '@/services/settingsStore';
 import { VoiceService } from '@/services/voiceService';
 import {
@@ -25,6 +29,7 @@ import {
   clearAllWaypoints,
   decimalToDmm,
   deleteWaypoint,
+  dmmToDecimal,
   getActiveTarget,
   getWaypoints,
   setActiveTarget,
@@ -178,6 +183,50 @@ export default function WaypointsScreen() {
     return unsubscribeSettings;
   }, []);
 
+  // Live GPS Telemetry for accurate real-time waypoint distance & bearing
+  const [liveGps, setLiveGps] = useState<LocationTelemetry | null>(() => GpsService.getLastTelemetry());
+  useEffect(() => {
+    let active = true;
+    let unsubLoc: (() => void) | null = null;
+    (async () => {
+      const status = await GpsService.checkPermissions();
+      if (!active) return;
+      if (status === 'granted') {
+        unsubLoc = await GpsService.startLocationTracking((loc) => {
+          if (active) setLiveGps(loc);
+        });
+      }
+    })();
+    return () => {
+      active = false;
+      unsubLoc?.();
+    };
+  }, []);
+
+  const getLiveNavForWaypoint = (item: WaypointItem) => {
+    const wpLat = item.latitude || dmmToDecimal(item.latDeg, item.latMin, item.latDir);
+    const wpLon = item.longitude || dmmToDecimal(item.lonDeg, item.lonMin, item.lonDir);
+    if (liveGps) {
+      const nav = calculateNavDistanceAndBearing(liveGps.latitude, liveGps.longitude, wpLat, wpLon);
+      return {
+        wpLat,
+        wpLon,
+        bearingStr: `${nav.bearing.toString().padStart(3, '0')}°`,
+        distanceNmi: nav.distanceNmi,
+        distanceFormatted: SettingsStore.convertDistanceString(nav.distanceNmi),
+        distanceNum: parseFloat(nav.distanceNmi) || 0,
+      };
+    }
+    return {
+      wpLat,
+      wpLon,
+      bearingStr: item.bearing,
+      distanceNmi: item.distance,
+      distanceFormatted: SettingsStore.convertDistanceString(item.distance),
+      distanceNum: parseFloat(item.distance) || 0,
+    };
+  };
+
   // Update both local and global stores
   const updateWaypointsList = (newList: WaypointItem[]) => {
     setWaypoints(newList);
@@ -309,6 +358,12 @@ export default function WaypointsScreen() {
       return;
     }
 
+    const wpLat = dmmToDecimal(formLatDeg.trim(), formLatMin.trim(), formLatDir);
+    const wpLon = dmmToDecimal(formLonDeg.trim(), formLonMin.trim(), formLonDir);
+    const liveNav = liveGps
+      ? calculateNavDistanceAndBearing(liveGps.latitude, liveGps.longitude, wpLat, wpLon)
+      : null;
+
     if (isEditing && editingId) {
       updateWaypoint(editingId, {
         name: formName.trim(),
@@ -319,6 +374,12 @@ export default function WaypointsScreen() {
         lonMin: formLonMin.trim(),
         lonDir: formLonDir,
         icon: formIcon,
+        ...(liveNav
+          ? {
+              distance: liveNav.distanceNmi,
+              bearing: `${liveNav.bearing.toString().padStart(3, '0')}°`,
+            }
+          : {}),
       });
     } else {
       addWaypoint({
@@ -330,8 +391,8 @@ export default function WaypointsScreen() {
         lonMin: formLonMin.trim(),
         lonDir: formLonDir,
         icon: formIcon,
-        distance: '0.00 Mi',
-        bearing: '000°',
+        distance: liveNav ? liveNav.distanceNmi : '0.00 NM',
+        bearing: liveNav ? `${liveNav.bearing.toString().padStart(3, '0')}°` : '000°',
       });
     }
 
@@ -381,19 +442,19 @@ export default function WaypointsScreen() {
 
   // Navigate to Target on Click
   const handleSelectAsTarget = (item: WaypointItem) => {
+    const nav = getLiveNavForWaypoint(item);
     setActiveTarget(item);
     setActiveTargetId(item.id);
-    const formattedDist = SettingsStore.convertDistanceString(item.distance);
-    VoiceService.announceWaypoint(item.name, formattedDist, item.bearing);
+    VoiceService.announceWaypoint(item.name, nav.distanceFormatted, nav.bearingStr);
     router.push({
       pathname: '/compass',
       params: {
         targetId: item.id,
         targetName: item.name,
-        targetBearing: item.bearing,
-        targetDistance: formattedDist,
-        targetLat: `${item.latDir} ${item.latDeg}° ${item.latMin}'`,
-        targetLon: `${item.lonDir} ${item.lonDeg}° ${item.lonMin}'`,
+        targetBearing: nav.bearingStr,
+        targetDistance: nav.distanceNmi,
+        targetLat: String(nav.wpLat),
+        targetLon: String(nav.wpLon),
       },
     });
   };
@@ -405,7 +466,9 @@ export default function WaypointsScreen() {
       const sorted = [...waypoints].sort((a, b) => a.name.localeCompare(b.name));
       updateWaypointsList(sorted);
     } else if (type === 'distance') {
-      const sorted = [...waypoints].sort((a, b) => parseFloat(a.distance) - parseFloat(b.distance));
+      const sorted = [...waypoints].sort(
+        (a, b) => getLiveNavForWaypoint(a).distanceNum - getLiveNavForWaypoint(b).distanceNum
+      );
       updateWaypointsList(sorted);
     } else {
       const sorted = [...waypoints].sort(
@@ -584,6 +647,7 @@ export default function WaypointsScreen() {
         ) : (
           filteredWaypoints.map((item) => {
             const isTarget = item.id === activeTargetId;
+            const liveNav = getLiveNavForWaypoint(item);
 
             return (
               <View
@@ -634,13 +698,13 @@ export default function WaypointsScreen() {
                     style={styles.telemetryPill}>
                     <View style={styles.telemetryItemRow}>
                       <ModernCompassDialIcon size={14} color="#0F172A" />
-                      <Text style={styles.telemetryBearing}>{item.bearing}</Text>
+                      <Text style={styles.telemetryBearing}>{liveNav.bearingStr}</Text>
                     </View>
                     <View style={styles.telemetryDivider} />
                     <View style={styles.telemetryItemRow}>
                       <ModernDistanceIcon size={13} color="#1D4ED8" />
                       <Text style={styles.telemetryDist}>
-                        {SettingsStore.convertDistanceString(item.distance)}
+                        {liveNav.distanceFormatted}
                       </Text>
                     </View>
                   </TouchableOpacity>

@@ -23,6 +23,7 @@ import { PremiumUpgradeModal } from '@/components/marine/PremiumUpgradeModal';
 import { INITIAL_SATELLITES } from '@/components/marine/satelliteData';
 import { SatelliteRadar } from '@/components/marine/SatelliteRadar';
 import { MarineFeatureId, Satellite } from '@/components/marine/types';
+import { useSmoothCompass } from '@/hooks/useSmoothCompass';
 import { AuthStore } from '@/services/authStore';
 import { DeviceStatusService } from '@/services/deviceStatusService';
 import { GpsService, LocationTelemetry } from '@/services/gpsService';
@@ -82,10 +83,15 @@ export default function MarineHomeScreen() {
     };
   }, []);
 
-  // Live Mobile Compass & Gyro Sensor Telemetry
-  const [heading, setHeading] = useState<number>(354);
-  const filteredHRef = useRef<number>(354);
-  const [sensorActive, setSensorActive] = useState<boolean>(false);
+  // Live Mobile Compass & Gyro Sensor Telemetry (UI-thread driven, zero re-render)
+  const headingRef = useRef<number>(Math.round(GpsService.getLastHeading() ?? 0));
+  const [locationGranted, setLocationGranted] = useState<boolean>(false);
+  const compass = useSmoothCompass({
+    enabled: locationGranted,
+    onHeadingIntChange: (deg) => {
+      headingRef.current = deg;
+    },
+  });
 
   // Live GPS Coordinates & Location Telemetry
   const latestCoordsRef = useRef<{ lat: number; lon: number } | null>(null);
@@ -184,10 +190,16 @@ export default function MarineHomeScreen() {
       setNetworkType(info.type);
     });
 
-    const setupGpsAndHeading = async () => {
+    let active = true;
+    let unsubLocation: (() => void) | null = null;
+
+    const setupGps = async () => {
       const status = await GpsService.requestPermissions();
+      if (!active) return;
       if (status === 'granted') {
-        GpsService.startLocationTracking((telemetry: LocationTelemetry) => {
+        setLocationGranted(true);
+        unsubLocation = await GpsService.startLocationTracking((telemetry: LocationTelemetry) => {
+          if (!active) return;
           setHasGpsFix(true);
           latestCoordsRef.current = { lat: telemetry.latitude, lon: telemetry.longitude };
           const coords = SettingsStore.formatCoordinates(telemetry.latitude, telemetry.longitude);
@@ -209,27 +221,17 @@ export default function MarineHomeScreen() {
           setUsedSatellites(satData.usedCount);
           setVisibleSatellites(satData.visibleCount);
         });
-
-        GpsService.startHeadingTracking((rawHeading: number) => {
-          setSensorActive(true);
-          const cur = filteredHRef.current;
-          const diff = ((((rawHeading - cur) % 360) + 540) % 360) - 180;
-          if (Math.abs(diff) < 0.2) return;
-          const alpha = Math.abs(diff) > 20 ? 0.90 : 0.65;
-          const nextH = ((cur + diff * alpha) % 360 + 360) % 360;
-          filteredHRef.current = nextH;
-          setHeading(Math.round(nextH));
-        });
       }
     };
 
-    setupGpsAndHeading();
+    setupGps();
 
     return () => {
+      active = false;
       unsubSettings();
       unsubBattery();
       unsubNetwork();
-      GpsService.stopAll();
+      unsubLocation?.();
     };
   }, [selectedPortId]);
 
@@ -304,7 +306,7 @@ export default function MarineHomeScreen() {
   const handlePressSignal = () => {
     Alert.alert(
       'Network & GNSS Status 🛰️',
-      `Mobile Network: ${networkType} (${signalBars}/5 Bars)\nGNSS Fix: ${hasGpsFix ? '3D DGPS Active' : 'Acquiring...'}\nUsed Satellites: ${usedSatellites} / ${visibleSatellites}\nAccuracy: ±${accuracy}m CEP\nSensor Heading: ${heading}° (${sensorActive ? 'Live Gyro Active' : 'Default'})`,
+      `Mobile Network: ${networkType} (${signalBars}/5 Bars)\nGNSS Fix: ${hasGpsFix ? '3D DGPS Active' : 'Acquiring...'}\nUsed Satellites: ${usedSatellites} / ${visibleSatellites}\nAccuracy: ±${accuracy}m CEP\nSensor Heading: ${headingRef.current}° (${compass.sensorActive ? 'Live Gyro Active' : 'Default'})`,
       [{ text: 'OK' }]
     );
   };
@@ -410,7 +412,7 @@ export default function MarineHomeScreen() {
 
         {/* 1. Tactical Satellite Radar Compass Display */}
         <SatelliteRadar
-          heading={heading}
+          dialAngle={compass.dialAngle}
           satellites={satellites}
           usedCount={usedSatellites}
           visibleCount={visibleSatellites}

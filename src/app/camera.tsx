@@ -50,10 +50,15 @@ export default function MarineCameraScreen() {
       setVesselName(a.userName || a.email?.split('@')[0] || 'Captain');
     });
 
+    let active = true;
+    let unsubLocation: (() => void) | null = null;
+
     const setupGps = async () => {
       const status = await GpsService.requestPermissions();
+      if (!active) return;
       if (status === 'granted') {
-        await GpsService.startLocationTracking((loc) => {
+        unsubLocation = await GpsService.startLocationTracking((loc) => {
+          if (!active) return;
           setGpsTelemetry(loc);
         });
       }
@@ -65,11 +70,12 @@ export default function MarineCameraScreen() {
     }, 30000);
 
     return () => {
+      active = false;
       unsubCatches();
       unsubSettings();
       unsubAuth();
       clearInterval(clockTimer);
-      GpsService.stopLocationTracking();
+      unsubLocation?.();
     };
   }, []);
 

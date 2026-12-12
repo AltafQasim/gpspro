@@ -1,16 +1,27 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect } from 'react';
 import {
-  Animated,
-  Easing,
   StyleSheet,
   Text,
   TouchableOpacity,
   View,
 } from 'react-native';
+import Animated, {
+  Easing,
+  SharedValue,
+  cancelAnimation,
+  useAnimatedStyle,
+  useSharedValue,
+  withRepeat,
+  withSpring,
+  withTiming,
+} from 'react-native-reanimated';
 import { INITIAL_SATELLITES } from './satelliteData';
 import { Satellite } from './types';
 
 interface SatelliteRadarProps {
+  /** Primary UI-thread continuous dial rotation in degrees (-heading). */
+  dialAngle?: SharedValue<number>;
+  /** Fallback numeric heading if dialAngle SharedValue is not supplied. */
   heading?: number;
   satellites?: Satellite[];
   usedCount?: number;
@@ -27,7 +38,8 @@ const RADAR_RADIUS = RADAR_SIZE / 2;
 // 12 Degree tick marks for authentic nautical compass ring
 const COMPASS_TICKS = [0, 30, 60, 90, 120, 150, 180, 210, 240, 270, 300, 330];
 
-export const SatelliteRadar: React.FC<SatelliteRadarProps> = ({
+export const SatelliteRadar: React.FC<SatelliteRadarProps> = React.memo(({
+  dialAngle,
   heading = 0,
   satellites = INITIAL_SATELLITES,
   usedCount = 33,
@@ -37,52 +49,52 @@ export const SatelliteRadar: React.FC<SatelliteRadarProps> = ({
   nightMode = false,
   onSelectSatellite,
 }) => {
-  // Radar sweep animation
-  const spinAnim = useRef(new Animated.Value(0)).current;
+  // Radar sweep animation (UI thread)
+  const sweepDeg = useSharedValue<number>(0);
 
-  // Real-time Smooth Compass Dial Rotation (Continuous shortest-angle spring)
-  const accumulatedRotationRef = useRef<number>(0);
-  const headingAnim = useRef(new Animated.Value(0)).current;
+  // Fallback dial rotation if dialAngle SharedValue isn't provided
+  const fallbackDialTarget = useSharedValue<number>(-heading);
+  const fallbackDialAngle = useSharedValue<number>(-heading);
 
   useEffect(() => {
-    const loop = Animated.loop(
-      Animated.timing(spinAnim, {
-        toValue: 1,
+    sweepDeg.value = 0;
+    sweepDeg.value = withRepeat(
+      withTiming(360, {
         duration: 4000,
         easing: Easing.linear,
-        useNativeDriver: true,
-      })
+      }),
+      -1,
+      false
     );
-    loop.start();
-    return () => loop.stop();
-  }, [spinAnim]);
+    return () => {
+      cancelAnimation(sweepDeg);
+    };
+  }, [sweepDeg]);
 
   useEffect(() => {
+    if (dialAngle) return;
     const normH = ((heading % 360) + 360) % 360;
-    // Compass dial rotates in opposite direction (-normH) so N points to real geographic North
     const targetDialAngle = -normH;
-    const current = accumulatedRotationRef.current;
-    const diff = ((((targetDialAngle - (current % 360)) + 540) % 360) - 180);
-    const newAccumulated = current + diff;
-    accumulatedRotationRef.current = newAccumulated;
+    const diff = ((((targetDialAngle - fallbackDialTarget.value) % 360) + 540) % 360) - 180;
+    fallbackDialTarget.value += diff;
+    fallbackDialAngle.value = withSpring(fallbackDialTarget.value, {
+      damping: 32,
+      stiffness: 260,
+      mass: 1,
+      overshootClamping: true,
+    });
+  }, [dialAngle, heading, fallbackDialTarget, fallbackDialAngle]);
 
-    Animated.spring(headingAnim, {
-      toValue: newAccumulated,
-      friction: 12,
-      tension: 50,
-      useNativeDriver: true,
-    }).start();
-  }, [heading]);
-
-  const spinInterpolation = spinAnim.interpolate({
-    inputRange: [0, 1],
-    outputRange: ['0deg', '360deg'],
+  const dialAnimatedStyle = useAnimatedStyle(() => {
+    const angle = dialAngle ? dialAngle.value : fallbackDialAngle.value;
+    return {
+      transform: [{ rotate: `${angle}deg` }],
+    };
   });
 
-  const dialRotationInterpolation = headingAnim.interpolate({
-    inputRange: [-36000, 36000],
-    outputRange: ['-36000deg', '36000deg'],
-  });
+  const sweepAnimatedStyle = useAnimatedStyle(() => ({
+    transform: [{ rotate: `${sweepDeg.value}deg` }],
+  }));
 
   // Calculate satellite x, y coordinates
   const getCoordinates = (azimuth: number, elevation: number) => {
@@ -168,13 +180,7 @@ export const SatelliteRadar: React.FC<SatelliteRadarProps> = ({
           />
 
           {/* FULLY ROTATING COMPASS DIAL (Crosshairs, Cardinals, Ticks & Satellite Skyplot) */}
-          <Animated.View
-            style={[
-              styles.rotatingDial,
-              {
-                transform: [{ rotate: dialRotationInterpolation }],
-              },
-            ]}>
+          <Animated.View style={[styles.rotatingDial, dialAnimatedStyle]}>
             {/* Crosshair Axes */}
             <View style={[styles.axisV, { backgroundColor: radarTheme.axis }]} />
             <View style={[styles.axisH, { backgroundColor: radarTheme.axis }]} />
@@ -254,12 +260,7 @@ export const SatelliteRadar: React.FC<SatelliteRadarProps> = ({
           {/* Radar Rotating Sweep Line Animation */}
           <Animated.View
             pointerEvents="none"
-            style={[
-              styles.sweepContainer,
-              {
-                transform: [{ rotate: spinInterpolation }],
-              },
-            ]}>
+            style={[styles.sweepContainer, sweepAnimatedStyle]}>
             <View
               style={[
                 styles.sweepLine,
@@ -315,7 +316,7 @@ export const SatelliteRadar: React.FC<SatelliteRadarProps> = ({
       </View>
     </View>
   );
-};
+});
 
 const styles = StyleSheet.create({
   container: {

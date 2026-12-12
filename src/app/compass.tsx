@@ -1,4 +1,5 @@
 import { BackButton } from '@/components/ui/back-button';
+import { useSmoothCompass } from '@/hooks/useSmoothCompass';
 import {
   GpsService,
   LocationTelemetry,
@@ -15,12 +16,12 @@ import {
   subscribeActiveTarget,
   dmmToDecimal,
 } from '@/services/waypointStore';
+import { getMoonPhaseDetails } from '@/utils/astronomy';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
-import { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
-  Animated,
   Dimensions,
   Modal,
   PanResponder,
@@ -34,6 +35,11 @@ import {
   Vibration,
   View,
 } from 'react-native';
+import Animated, {
+  useAnimatedStyle,
+  useSharedValue,
+  withSpring,
+} from 'react-native-reanimated';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 const { width: SCREEN_WIDTH } = Dimensions.get('window');
@@ -67,6 +73,87 @@ function getCardinalDirection(deg: number): string {
   return cardinals[index];
 }
 
+interface CompassDialFaceProps {
+  dialBezelBorder: string;
+  accent: string;
+  dialTickMajor: string;
+  dialTickMinor: string;
+  dialTickText: string;
+}
+
+const CompassDialFace = React.memo<CompassDialFaceProps>(({
+  dialBezelBorder,
+  accent,
+  dialTickMajor,
+  dialTickMinor,
+  dialTickText,
+}) => (
+  <>
+    {/* Outer Metallic Bezel Ring */}
+    <View style={[styles.bezelRing, { borderColor: dialBezelBorder }]} />
+
+    {/* Port (Red) / Starboard (Green) Sectors */}
+    <View style={styles.portStarboardRing}>
+      <View style={styles.greenStarboardArc} />
+      <View style={styles.redPortArc} />
+    </View>
+
+    {/* 36 Circular Graduation Tick Lines */}
+    {Array.from({ length: 36 }).map((_, i) => {
+      const deg = i * 10;
+      const isCardinal = deg % 90 === 0;
+      const isMajor = deg % 30 === 0;
+      return (
+        <View
+          key={`tick-${deg}`}
+          style={[
+            styles.tickLineWrap,
+            {
+              width: DIAL_SIZE,
+              height: DIAL_SIZE,
+              transform: [{ rotate: `${deg}deg` }],
+            },
+          ]}>
+          <View
+            style={[
+              styles.tickLine,
+              isCardinal
+                ? [styles.tickLineCardinal, { backgroundColor: deg === 0 ? '#EF4444' : accent }]
+                : isMajor
+                  ? [styles.tickLineMajor, { backgroundColor: dialTickMajor }]
+                  : [styles.tickLineMinor, { backgroundColor: dialTickMinor }],
+            ]}
+          />
+        </View>
+      );
+    })}
+
+    {/* 12 Mathematical Degree & Cardinal Labels */}
+    {DIAL_LABELS.map((item) => {
+      const angleRad = ((item.deg - 90) * Math.PI) / 180;
+      const labelR = DIAL_RADIUS - 30;
+      const left = DIAL_RADIUS + labelR * Math.cos(angleRad) - 18;
+      const top = DIAL_RADIUS + labelR * Math.sin(angleRad) - 10;
+      return (
+        <View key={`lbl-${item.deg}`} style={[styles.dialLabelBox, { left, top }]}>
+          {item.isNorth && <Text style={styles.northArrowIcon}>▲</Text>}
+          <Text
+            style={[
+              styles.dialLabelText,
+              item.isNorth
+                ? styles.northLabelText
+                : item.isCardinal
+                  ? [styles.cardinalLabelText, { color: accent }]
+                  : [styles.degLabelText, { color: dialTickText }],
+            ]}>
+            {item.label}
+          </Text>
+        </View>
+      );
+    })}
+  </>
+));
+
 export default function CompassScreen() {
   const router = useRouter();
   const params = useLocalSearchParams<{
@@ -79,11 +166,12 @@ export default function CompassScreen() {
   }>();
 
   // Navigation Telemetry State
-  const [heading, setHeading] = useState<number>(0);
+  const initialLastTelemetry = GpsService.getLastTelemetry();
+  const [heading, setHeading] = useState<number>(() => Math.round(GpsService.getLastHeading() ?? 0));
   const [targetBearing, setTargetBearing] = useState<number>(0);
   const [isNavigating, setIsNavigating] = useState<boolean>(() => Boolean(getActiveTarget()));
   const [isMuted, setIsMuted] = useState<boolean>(() => !SettingsStore.getSettings().voiceAnnounce);
-  const [speedKnots, setSpeedKnots] = useState<number>(0);
+  const [speedKnots, setSpeedKnots] = useState<number>(() => initialLastTelemetry?.speedKnots ?? 0);
   const [nightMode, setNightMode] = useState<boolean>(() => SettingsStore.isNightMode());
 
   // Target Information State (hydrated from active waypoint if any)
@@ -101,27 +189,83 @@ export default function CompassScreen() {
   const [showWaypointModal, setShowWaypointModal] = useState<boolean>(false);
   const [modalSearch, setModalSearch] = useState<string>('');
 
-  // Live Mobile GPS & Sensor Telemetry State
-  const [currentPosLat, setCurrentPosLat] = useState<string>('--');
-  const [currentPosLon, setCurrentPosLon] = useState<string>('--');
-  const [hasGpsFix, setHasGpsFix] = useState<boolean>(false);
-  const [sensorActive, setSensorActive] = useState<boolean>(false);
+  // Live Mobile GPS & Sensor Telemetry State (hydrated from cached GPS if available)
+  const latestCoordsRef = useRef<{ lat: number; lon: number } | null>(
+    initialLastTelemetry
+      ? { lat: initialLastTelemetry.latitude, lon: initialLastTelemetry.longitude }
+      : null
+  );
+  const [currentPosLat, setCurrentPosLat] = useState<string>(() =>
+    initialLastTelemetry
+      ? SettingsStore.formatCoordinates(initialLastTelemetry.latitude, initialLastTelemetry.longitude).latFormatted
+      : '--'
+  );
+  const [currentPosLon, setCurrentPosLon] = useState<string>(() =>
+    initialLastTelemetry
+      ? SettingsStore.formatCoordinates(initialLastTelemetry.latitude, initialLastTelemetry.longitude).lonFormatted
+      : '--'
+  );
+  const [hasGpsFix, setHasGpsFix] = useState<boolean>(() => Boolean(initialLastTelemetry));
   const [permissionStatus, setPermissionStatus] = useState<'granted' | 'denied' | 'undetermined'>('undetermined');
-  const etaTime = '--';
-  const currentTime = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-  const moonRise = '--';
-  const moonSet = '--';
-  const moonIllumination = '--';
+  const [etaTime, setEtaTime] = useState<string>('--:--');
+  const [nowClock, setNowClock] = useState<Date>(() => new Date());
 
-  // Continuous rotation animation refs (shortest angle calculation)
-  const accumulatedRotationRef = useRef<number>(0);
-  const accumulatedArrowRef = useRef<number>(0);
-  const rotationAnim = useRef(new Animated.Value(0)).current;
-  const arrowRotateAnim = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    const timer = setInterval(() => setNowClock(new Date()), 15000);
+    return () => clearInterval(timer);
+  }, []);
+
+  const currentTime = nowClock.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  const moonDetails = useMemo(() => {
+    const lat = latestCoordsRef.current?.lat ?? 20.9;
+    const lon = latestCoordsRef.current?.lon ?? 70.36;
+    return getMoonPhaseDetails(nowClock, lat, lon);
+  }, [nowClock, hasGpsFix]);
+  const moonRise = moonDetails.moonrise;
+  const moonSet = moonDetails.moonset;
+  const moonIllumination = moonDetails.illumination;
+  const moonPhaseShort = moonDetails.phaseNameEn.toUpperCase();
+
+  // UI-thread high-frequency compass engine (Gyro + Accel + Mag + True North anchor)
+  const isDraggingSV = useSharedValue<boolean>(false);
+  const targetBearingSV = useSharedValue<number>(0);
+  const handleHeadingIntChange = useCallback((deg: number) => {
+    setHeading(deg);
+  }, []);
+
+  const compass = useSmoothCompass({
+    enabled: permissionStatus === 'granted',
+    isDragging: isDraggingSV,
+    onHeadingIntChange: handleHeadingIntChange,
+  });
+
+  // Smoothly animate target bearing changes without ever wobbling relative to the dial
+  const syncTargetBearing = useCallback(
+    (newBearing: number) => {
+      const normB = ((newBearing % 360) + 360) % 360;
+      const diff = ((((normB - targetBearingSV.value) % 360) + 540) % 360) - 180;
+      targetBearingSV.value = withSpring(targetBearingSV.value + diff, {
+        damping: 30,
+        stiffness: 300,
+        mass: 0.8,
+        overshootClamping: true,
+      });
+    },
+    [targetBearingSV]
+  );
+
+  const dialAnimatedStyle = useAnimatedStyle(() => ({
+    transform: [{ rotate: `${compass.dialAngle.value}deg` }],
+  }));
+
+  // Target pointer stays pixel-locked to (targetBearing - heading) on the UI thread
+  const arrowAnimatedStyle = useAnimatedStyle(() => ({
+    transform: [{ rotate: `${compass.dialAngle.value + targetBearingSV.value}deg` }],
+  }));
 
   // Real-time synced references for gestures & listeners
   const initialActiveTarget = getActiveTarget();
-  const headingRef = useRef<number>(0);
+  const headingRef = useRef<number>(Math.round(GpsService.getLastHeading() ?? 0));
   const targetBearingRef = useRef<number>(0);
   const isNavigatingRef = useRef<boolean>(Boolean(initialActiveTarget));
   const targetNameRef = useRef<string>(initialActiveTarget?.name || '');
@@ -139,7 +283,8 @@ export default function CompassScreen() {
   }, [heading]);
   useEffect(() => {
     targetBearingRef.current = targetBearing;
-  }, [targetBearing]);
+    syncTargetBearing(targetBearing);
+  }, [targetBearing, syncTargetBearing]);
   useEffect(() => {
     isNavigatingRef.current = isNavigating;
   }, [isNavigating]);
@@ -147,104 +292,108 @@ export default function CompassScreen() {
     targetNameRef.current = targetName;
   }, [targetName]);
 
-  // Function to smoothly animate compass heading and waypoint pointer
-  const animateToHeading = (newHeading: number, newTargetBearing: number, navigating: boolean) => {
-    const normH = ((newHeading % 360) + 360) % 360;
-    const roundedH = Math.round(normH);
-    setHeading(roundedH);
-    headingRef.current = roundedH;
-
-    // Compass bezel rotates in opposite direction to show magnetic direction
-    const targetDialAngle = -normH;
-    const dialDiff = ((targetDialAngle - (accumulatedRotationRef.current % 360) + 540) % 360) - 180;
-    accumulatedRotationRef.current += dialDiff;
-
-    Animated.spring(rotationAnim, {
-      toValue: accumulatedRotationRef.current,
-      friction: 18,
-      tension: 160,
-      useNativeDriver: true,
-    }).start();
-
-    // Target pointer rotates to relative bearing: (targetBearing - heading)
-    if (navigating) {
-      const relAngle = ((newTargetBearing - normH) % 360 + 360) % 360;
-      const arrowDiff = ((relAngle - (accumulatedArrowRef.current % 360) + 540) % 360) - 180;
-      accumulatedArrowRef.current += arrowDiff;
-
-      Animated.spring(arrowRotateAnim, {
-        toValue: accumulatedArrowRef.current,
-        friction: 18,
-        tension: 160,
-        useNativeDriver: true,
-      }).start();
-    }
-  };
 
 
+  // Helper to immediately compute exact bearing, distance, formatted coords & ETA for a target
+  const applyTargetTelemetry = useCallback(
+    (tLat: number, tLon: number, fallbackBearing?: number, fallbackDist?: string, currentSpeedKn?: number) => {
+      const formattedTarget = SettingsStore.formatCoordinates(tLat, tLon);
+      setTargetCoords(`${formattedTarget.latFormatted}, ${formattedTarget.lonFormatted}`);
+
+      const cur = latestCoordsRef.current;
+      if (cur) {
+        const nav = calculateNavDistanceAndBearing(cur.lat, cur.lon, tLat, tLon);
+        setTargetBearing(nav.bearing);
+        targetBearingRef.current = nav.bearing;
+        syncTargetBearing(nav.bearing);
+        setDistanceNmi(SettingsStore.convertDistanceString(nav.distanceNmi));
+
+        const distNm = parseFloat(nav.distanceNmi) || 0;
+        const spd = currentSpeedKn ?? speedKnots;
+        if (spd >= 0.3 && distNm > 0) {
+          const etaDate = new Date(Date.now() + (distNm / spd) * 3600000);
+          setEtaTime(etaDate.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
+        } else {
+          setEtaTime('--:--');
+        }
+      } else {
+        const b = fallbackBearing ?? 0;
+        setTargetBearing(b);
+        targetBearingRef.current = b;
+        syncTargetBearing(b);
+        if (fallbackDist) {
+          setDistanceNmi(SettingsStore.convertDistanceString(fallbackDist));
+        }
+        setEtaTime('--:--');
+      }
+    },
+    [speedKnots, syncTargetBearing]
+  );
 
   // Sync route params on screen entry (when coming from Waypoints or Map)
   useEffect(() => {
+    const globalTarget = getActiveTarget();
+    const matchedWp = params.targetId
+      ? getWaypoints().find((w) => w.id === params.targetId) || globalTarget
+      : globalTarget;
+
     if (params.targetName) {
       const b = parseInt(params.targetBearing || '0') || 0;
       setTargetName(params.targetName);
-      setTargetBearing(b);
-      targetBearingRef.current = b;
-      setDistanceNmi(params.targetDistance || '0.00 Mi');
-      if (params.targetLat && params.targetLon) {
-        setTargetCoords(`${params.targetLat}, ${params.targetLon}`);
-        targetPointRef.current = {
-          lat: parseFloat(params.targetLat) || 0,
-          lon: parseFloat(params.targetLon) || 0,
-        };
-      }
       setIsNavigating(true);
       isNavigatingRef.current = true;
       hasArrivedRef.current = false;
-      animateToHeading(headingRef.current, b, true);
-    } else {
-      const globalTarget = getActiveTarget();
-      if (globalTarget) {
-        const b = parseInt(globalTarget.bearing) || 0;
-        setTargetName(globalTarget.name);
+
+      let resolvedLat: number | null = null;
+      let resolvedLon: number | null = null;
+      if (params.targetLat && params.targetLon) {
+        const pLat = parseFloat(params.targetLat);
+        const pLon = parseFloat(params.targetLon);
+        if (Number.isFinite(pLat) && Number.isFinite(pLon) && (pLat !== 0 || pLon !== 0)) {
+          resolvedLat = pLat;
+          resolvedLon = pLon;
+        }
+      }
+      if ((resolvedLat === null || resolvedLon === null) && matchedWp) {
+        resolvedLat = matchedWp.latitude || dmmToDecimal(matchedWp.latDeg, matchedWp.latMin, matchedWp.latDir);
+        resolvedLon = matchedWp.longitude || dmmToDecimal(matchedWp.lonDeg, matchedWp.lonMin, matchedWp.lonDir);
+      }
+
+      if (resolvedLat !== null && resolvedLon !== null) {
+        targetPointRef.current = { lat: resolvedLat, lon: resolvedLon };
+        applyTargetTelemetry(resolvedLat, resolvedLon, b, params.targetDistance);
+      } else {
         setTargetBearing(b);
         targetBearingRef.current = b;
-        setDistanceNmi(globalTarget.distance);
-        setTargetCoords(
-          `${globalTarget.latDir} ${globalTarget.latDeg}° ${globalTarget.latMin}', ${globalTarget.lonDir} ${globalTarget.lonDeg}° ${globalTarget.lonMin}'`
-        );
-        targetPointRef.current = {
-          lat: globalTarget.latitude || dmmToDecimal(globalTarget.latDeg, globalTarget.latMin, globalTarget.latDir),
-          lon: globalTarget.longitude || dmmToDecimal(globalTarget.lonDeg, globalTarget.lonMin, globalTarget.lonDir),
-        };
-        setIsNavigating(true);
-        isNavigatingRef.current = true;
-        hasArrivedRef.current = false;
-        animateToHeading(headingRef.current, b, true);
+        syncTargetBearing(b);
+        setDistanceNmi(SettingsStore.convertDistanceString(params.targetDistance || '--'));
       }
+    } else if (globalTarget) {
+      const b = parseInt(globalTarget.bearing) || 0;
+      const tLat = globalTarget.latitude || dmmToDecimal(globalTarget.latDeg, globalTarget.latMin, globalTarget.latDir);
+      const tLon = globalTarget.longitude || dmmToDecimal(globalTarget.lonDeg, globalTarget.lonMin, globalTarget.lonDir);
+      setTargetName(globalTarget.name);
+      targetPointRef.current = { lat: tLat, lon: tLon };
+      setIsNavigating(true);
+      isNavigatingRef.current = true;
+      hasArrivedRef.current = false;
+      applyTargetTelemetry(tLat, tLon, b, globalTarget.distance);
     }
-  }, [params.targetName, params.targetBearing, params.targetDistance, params.targetLat, params.targetLon]);
+  }, [params.targetId, params.targetName, params.targetBearing, params.targetDistance, params.targetLat, params.targetLon, applyTargetTelemetry, syncTargetBearing]);
 
   // Subscribe to global active target changes
   useEffect(() => {
     const unsub = subscribeActiveTarget((newTarget) => {
       if (newTarget) {
         const b = parseInt(newTarget.bearing) || 0;
+        const tLat = newTarget.latitude || dmmToDecimal(newTarget.latDeg, newTarget.latMin, newTarget.latDir);
+        const tLon = newTarget.longitude || dmmToDecimal(newTarget.lonDeg, newTarget.lonMin, newTarget.lonDir);
         setTargetName(newTarget.name);
-        setTargetBearing(b);
-        targetBearingRef.current = b;
-        setDistanceNmi(SettingsStore.convertDistanceString(newTarget.distance));
-        setTargetCoords(
-          `${newTarget.latDir} ${newTarget.latDeg}° ${newTarget.latMin}', ${newTarget.lonDir} ${newTarget.lonDeg}° ${newTarget.lonMin}'`
-        );
-        targetPointRef.current = {
-          lat: newTarget.latitude || dmmToDecimal(newTarget.latDeg, newTarget.latMin, newTarget.latDir),
-          lon: newTarget.longitude || dmmToDecimal(newTarget.lonDeg, newTarget.lonMin, newTarget.lonDir),
-        };
+        targetPointRef.current = { lat: tLat, lon: tLon };
         setIsNavigating(true);
         isNavigatingRef.current = true;
         hasArrivedRef.current = false;
-        animateToHeading(headingRef.current, b, true);
+        applyTargetTelemetry(tLat, tLon, b, newTarget.distance);
       } else {
         setTargetName('');
         setIsNavigating(false);
@@ -253,44 +402,30 @@ export default function CompassScreen() {
         targetBearingRef.current = 0;
         setDistanceNmi('--');
         setTargetCoords('--');
+        setEtaTime('--:--');
         targetPointRef.current = null;
         hasArrivedRef.current = false;
       }
     });
     return unsub;
-  }, []);
+  }, [applyTargetTelemetry]);
 
   // Subscribe to SettingsStore for immediate app-wide settings updates
   useEffect(() => {
     const unsub = SettingsStore.subscribe((s) => {
       setNightMode(SettingsStore.isNightMode());
       setIsMuted(!s.voiceAnnounce);
-      const active = getActiveTarget();
-      if (active) {
-        setDistanceNmi(SettingsStore.convertDistanceString(active.distance));
+      if (latestCoordsRef.current) {
+        const c = SettingsStore.formatCoordinates(latestCoordsRef.current.lat, latestCoordsRef.current.lon);
+        setCurrentPosLat(c.latFormatted);
+        setCurrentPosLon(c.lonFormatted);
+      }
+      if (isNavigatingRef.current && targetPointRef.current) {
+        applyTargetTelemetry(targetPointRef.current.lat, targetPointRef.current.lon);
       }
     });
     return unsub;
-  }, []);
-
-  // Butter-Smooth Low-Pass Filter for Mobile Sensor Heading
-  const filteredSensorHRef = useRef<number>(354);
-  const handleSensorHeading = (rawHeading: number) => {
-    setSensorActive(true);
-    const cur = filteredSensorHRef.current;
-    // Shortest angular difference (-180 to 180)
-    const diff = ((((rawHeading - cur) % 360) + 540) % 360) - 180;
-
-    // Small jitter deadzone to prevent micro-vibrations
-    if (Math.abs(diff) < 0.2) return;
-
-    // Fast, ultra-responsive smoothing: 0.65 for steady tracking, 0.90 for quick turning so there is zero rotation lag
-    const alpha = Math.abs(diff) > 20 ? 0.90 : 0.65;
-    const nextH = ((cur + diff * alpha) % 360 + 360) % 360;
-    filteredSensorHRef.current = nextH;
-
-    animateToHeading(nextH, targetBearingRef.current, isNavigatingRef.current && !!targetNameRef.current);
-  };
+  }, [applyTargetTelemetry]);
 
   // Trigger arrival alerts: Dual-tone sonar beep + tactile vibration + voice alert + modal
   const handleTargetArrived = (name: string) => {
@@ -320,14 +455,14 @@ export default function CompassScreen() {
   // Live GPS Telemetry Update
   const handleLocationUpdate = (telemetry: LocationTelemetry) => {
     setHasGpsFix(true);
+    latestCoordsRef.current = { lat: telemetry.latitude, lon: telemetry.longitude };
     const c = SettingsStore.formatCoordinates(telemetry.latitude, telemetry.longitude);
     setCurrentPosLat(c.latFormatted);
     setCurrentPosLon(c.lonFormatted);
-    if (telemetry.speedKnots >= 0) {
-      setSpeedKnots(telemetry.speedKnots);
-    }
+    const curSpeed = telemetry.speedKnots >= 0 ? telemetry.speedKnots : 0;
+    setSpeedKnots(curSpeed);
 
-    // Live Target Navigation, Bearing & Arrival Tracking
+    // Live Target Navigation, Bearing, ETA & Arrival Tracking
     if (isNavigatingRef.current && targetPointRef.current) {
       const distKm = calculateDistanceKm(
         telemetry.latitude,
@@ -336,15 +471,13 @@ export default function CompassScreen() {
         targetPointRef.current.lon
       );
       const distMeters = distKm * 1000;
-      const nav = calculateNavDistanceAndBearing(
-        telemetry.latitude,
-        telemetry.longitude,
+      applyTargetTelemetry(
         targetPointRef.current.lat,
-        targetPointRef.current.lon
+        targetPointRef.current.lon,
+        undefined,
+        undefined,
+        curSpeed
       );
-      setTargetBearing(nav.bearing);
-      targetBearingRef.current = nav.bearing;
-      setDistanceNmi(SettingsStore.convertDistanceString(nav.distanceNmi));
 
       // Target Arrival Threshold: within 35 meters (approx 0.02 NM)
       if (distMeters <= 35 && !hasArrivedRef.current) {
@@ -357,13 +490,15 @@ export default function CompassScreen() {
     }
   };
 
+  const unsubLocationRef = useRef<(() => void) | null>(null);
+
   // Request Location & Mobile Sensor Access
   const handleRequestPermission = async () => {
     const status = await GpsService.requestPermissions();
     if (status === 'granted') {
       setPermissionStatus('granted');
-      GpsService.startLocationTracking(handleLocationUpdate);
-      GpsService.startHeadingTracking(handleSensorHeading);
+      unsubLocationRef.current?.();
+      unsubLocationRef.current = await GpsService.startLocationTracking(handleLocationUpdate);
     } else {
       setPermissionStatus('denied');
       Alert.alert(
@@ -385,8 +520,7 @@ export default function CompassScreen() {
       if (!mounted) return;
       if (status === 'granted') {
         setPermissionStatus('granted');
-        GpsService.startLocationTracking(handleLocationUpdate);
-        GpsService.startHeadingTracking(handleSensorHeading);
+        unsubLocationRef.current = await GpsService.startLocationTracking(handleLocationUpdate);
       } else {
         setPermissionStatus(status === 'denied' ? 'denied' : 'undetermined');
         // Prompt user immediately if undetermined
@@ -394,8 +528,7 @@ export default function CompassScreen() {
         if (!mounted) return;
         if (req === 'granted') {
           setPermissionStatus('granted');
-          GpsService.startLocationTracking(handleLocationUpdate);
-          GpsService.startHeadingTracking(handleSensorHeading);
+          unsubLocationRef.current = await GpsService.startLocationTracking(handleLocationUpdate);
         } else {
           setPermissionStatus('denied');
         }
@@ -404,32 +537,11 @@ export default function CompassScreen() {
 
     return () => {
       mounted = false;
-      GpsService.stopAll();
+      unsubLocationRef.current?.();
+      unsubLocationRef.current = null;
       VoiceService.stop();
     };
   }, []);
-
-  // Realistic gentle marine yaw sway around current heading when sensor is still
-  useEffect(() => {
-    const interval = setInterval(() => {
-      // Only sway if sensor is not actively updating
-      if (sensorActive) return;
-      const sway = (Math.random() - 0.5) * 1.5;
-      const swayH = ((headingRef.current + sway) % 360 + 360) % 360;
-      const targetDialAngle = -swayH;
-      const dialDiff = ((targetDialAngle - (accumulatedRotationRef.current % 360) + 540) % 360) - 180;
-      accumulatedRotationRef.current += dialDiff;
-
-      Animated.spring(rotationAnim, {
-        toValue: accumulatedRotationRef.current,
-        friction: 14,
-        tension: 40,
-        useNativeDriver: true,
-      }).start();
-    }, 1400);
-
-    return () => clearInterval(interval);
-  }, [sensorActive]);
 
   // PanResponder to allow captain to smoothly drag / rotate compass dial with finger in 360°
   const panResponder = useRef(
@@ -437,16 +549,21 @@ export default function CompassScreen() {
       onStartShouldSetPanResponder: () => true,
       onMoveShouldSetPanResponder: () => true,
       onPanResponderGrant: () => {
-        panStartHeadingRef.current = headingRef.current;
+        isDraggingSV.value = true;
+        panStartHeadingRef.current = compass.headingDeg.value;
       },
       onPanResponderMove: (_, gestureState) => {
         // Drag horizontally to rotate compass dial smoothly (0.5 deg per pixel)
         const deltaDeg = gestureState.dx * 0.5;
         const newH = ((panStartHeadingRef.current - deltaDeg) % 360 + 360) % 360;
-        animateToHeading(newH, targetBearingRef.current, isNavigatingRef.current && !!targetNameRef.current);
+        compass.setManualHeading(newH);
       },
       onPanResponderRelease: () => {
-        panStartHeadingRef.current = headingRef.current;
+        panStartHeadingRef.current = compass.headingDeg.value;
+        isDraggingSV.value = false;
+      },
+      onPanResponderTerminate: () => {
+        isDraggingSV.value = false;
       },
     })
   ).current;
@@ -488,21 +605,27 @@ export default function CompassScreen() {
   // Select a waypoint to start navigation
   const handleSelectWaypoint = (wp: WaypointItem) => {
     const b = parseInt(wp.bearing) || 0;
+    const tLat = wp.latitude || dmmToDecimal(wp.latDeg, wp.latMin, wp.latDir);
+    const tLon = wp.longitude || dmmToDecimal(wp.lonDeg, wp.lonMin, wp.lonDir);
     setTargetName(wp.name);
-    setTargetBearing(b);
-    setDistanceNmi(wp.distance);
-    setTargetCoords(`${wp.latDir} ${wp.latDeg}° ${wp.latMin}', ${wp.lonDir} ${wp.lonDeg}° ${wp.lonMin}'`);
-    targetPointRef.current = {
-      lat: wp.latitude || dmmToDecimal(wp.latDeg, wp.latMin, wp.latDir),
-      lon: wp.longitude || dmmToDecimal(wp.lonDeg, wp.lonMin, wp.lonDir),
-    };
+    targetPointRef.current = { lat: tLat, lon: tLon };
     hasArrivedRef.current = false;
     setIsNavigating(true);
+    isNavigatingRef.current = true;
     setActiveTarget(wp);
-    VoiceService.announceWaypoint(wp.name, wp.distance, wp.bearing);
+    applyTargetTelemetry(tLat, tLon, b, wp.distance);
+
+    const liveNav = latestCoordsRef.current
+      ? calculateNavDistanceAndBearing(latestCoordsRef.current.lat, latestCoordsRef.current.lon, tLat, tLon)
+      : null;
+    const liveDistStr = liveNav
+      ? SettingsStore.convertDistanceString(liveNav.distanceNmi)
+      : SettingsStore.convertDistanceString(wp.distance);
+    const liveBearingStr = `${(liveNav ? liveNav.bearing : b).toString().padStart(3, '0')}°`;
+
+    VoiceService.announceWaypoint(wp.name, liveDistStr, liveBearingStr);
     setShowWaypointModal(false);
-    animateToHeading(heading, b, true);
-    Alert.alert('Navigation Started 🧭', `Target: ${wp.name}\nBearing: ${wp.bearing} • Distance: ${wp.distance}`);
+    Alert.alert('Navigation Started 🧭', `Target: ${wp.name}\nBearing: ${liveBearingStr} • Distance: ${liveDistStr}`);
   };
 
 
@@ -516,7 +639,7 @@ export default function CompassScreen() {
       cardBorder: 'rgba(56, 189, 248, 0.22)',
       cardAccent: '#00E5FF',
       label: '#94A3B8',
-      value: '#38BDF8',
+      valueColor: '#38BDF8',
       valueBright: '#FFFFFF',
       subVal: '#7DD3FC',
       accent: '#00E5FF',
@@ -541,7 +664,7 @@ export default function CompassScreen() {
       cardBorder: '#D0E3F0',
       cardAccent: '#0284C7',
       label: '#64748B',
-      value: '#0369A1',
+      valueColor: '#0369A1',
       valueBright: '#0F172A',
       subVal: '#0284C7',
       accent: '#0284C7',
@@ -670,101 +793,21 @@ export default function CompassScreen() {
             <View pointerEvents="none" style={styles.reticleCrossV} />
 
             {/* Rotating Bezel with 36 Graduation Ticks & 12 Precision Cardinals */}
-            <Animated.View
-              style={[
-                styles.dialFace,
-                {
-                  transform: [
-                    {
-                      rotate: rotationAnim.interpolate({
-                        inputRange: [-360000, 360000],
-                        outputRange: ['-360000deg', '360000deg'],
-                      }),
-                    },
-                  ],
-                },
-              ]}>
-              {/* Outer Metallic Bezel Ring */}
-              <View style={[styles.bezelRing, { borderColor: theme.dialBezelBorder }]} />
-
-              {/* Port (Red) / Starboard (Green) Sectors */}
-              <View style={styles.portStarboardRing}>
-                <View style={styles.greenStarboardArc} />
-                <View style={styles.redPortArc} />
-              </View>
-
-              {/* 36 Circular Graduation Tick Lines */}
-              {Array.from({ length: 36 }).map((_, i) => {
-                const deg = i * 10;
-                const isCardinal = deg % 90 === 0;
-                const isMajor = deg % 30 === 0;
-                return (
-                  <View
-                    key={`tick-${deg}`}
-                    style={[
-                      styles.tickLineWrap,
-                      {
-                        width: DIAL_SIZE,
-                        height: DIAL_SIZE,
-                        transform: [{ rotate: `${deg}deg` }],
-                      },
-                    ]}>
-                    <View
-                      style={[
-                        styles.tickLine,
-                        isCardinal
-                          ? [styles.tickLineCardinal, { backgroundColor: deg === 0 ? '#EF4444' : theme.accent }]
-                          : isMajor
-                            ? [styles.tickLineMajor, { backgroundColor: theme.dialTickMajor }]
-                            : [styles.tickLineMinor, { backgroundColor: theme.dialTickMinor }],
-                      ]}
-                    />
-                  </View>
-                );
-              })}
-
-              {/* 12 Mathematical Degree & Cardinal Labels (Kept Perfectly Upright) */}
-              {DIAL_LABELS.map((item) => {
-                const angleRad = ((item.deg - 90) * Math.PI) / 180;
-                const labelR = DIAL_RADIUS - 30;
-                const left = DIAL_RADIUS + labelR * Math.cos(angleRad) - 18;
-                const top = DIAL_RADIUS + labelR * Math.sin(angleRad) - 10;
-                return (
-                  <View key={`lbl-${item.deg}`} style={[styles.dialLabelBox, { left, top }]}>
-                    {item.isNorth && <Text style={styles.northArrowIcon}>▲</Text>}
-                    <Text
-                      style={[
-                        styles.dialLabelText,
-                        item.isNorth
-                          ? styles.northLabelText
-                          : item.isCardinal
-                            ? [styles.cardinalLabelText, { color: theme.accent }]
-                            : [styles.degLabelText, { color: theme.dialTickText }],
-                      ]}>
-                      {item.label}
-                    </Text>
-                  </View>
-                );
-              })}
+            <Animated.View style={[styles.dialFace, dialAnimatedStyle]}>
+              <CompassDialFace
+                dialBezelBorder={theme.dialBezelBorder}
+                accent={theme.accent}
+                dialTickMajor={theme.dialTickMajor}
+                dialTickMinor={theme.dialTickMinor}
+                dialTickText={theme.dialTickText}
+              />
             </Animated.View>
 
             {/* WAYPOINT TARGET NAVIGATION ARROW (High-Visibility Marine Needle) */}
             {isNavigating && !!targetName ? (
               <Animated.View
                 pointerEvents="none"
-                style={[
-                  styles.bearingPointerContainer,
-                  {
-                    transform: [
-                      {
-                        rotate: arrowRotateAnim.interpolate({
-                          inputRange: [-360000, 360000],
-                          outputRange: ['-360000deg', '360000deg'],
-                        }),
-                      },
-                    ],
-                  },
-                ]}>
+                style={[styles.bearingPointerContainer, arrowAnimatedStyle]}>
                 {/* Arrowhead pointing towards target waypoint on dial ring */}
                 <View
                   style={[
@@ -894,14 +937,14 @@ export default function CompassScreen() {
           {/* Row 1: SPEED & DISTANCE */}
           <View style={styles.gridRow}>
             <View style={[styles.gridCard, { backgroundColor: theme.cardBg, borderColor: theme.cardBorder }]}>
-              <Text style={[styles.cardValueLarge, { color: theme.value }]}>
+              <Text style={[styles.cardValueLarge, { color: theme.valueColor }]}>
                 {speedKnots.toFixed(2)}
               </Text>
               <Text style={[styles.cardLabel, { color: theme.label }]}>SPEED (KN)</Text>
             </View>
 
             <View style={[styles.gridCard, { backgroundColor: theme.cardBg, borderColor: theme.cardBorder }]}>
-              <Text style={[styles.cardValueLarge, { color: theme.value }]}>
+              <Text style={[styles.cardValueLarge, { color: theme.valueColor }]}>
                 {isNavigating && !!targetName ? distanceNmi : '--'}
               </Text>
               <Text style={[styles.cardLabel, { color: theme.label }]}>DISTANCE</Text>
@@ -911,14 +954,14 @@ export default function CompassScreen() {
           {/* Row 2: BEARING & COURSE */}
           <View style={styles.gridRow}>
             <View style={[styles.gridCard, { backgroundColor: theme.cardBg, borderColor: theme.cardBorder }]}>
-              <Text style={[styles.cardValueLarge, { color: theme.value }]}>
+              <Text style={[styles.cardValueLarge, { color: theme.valueColor }]}>
                 {isNavigating && !!targetName ? `${targetBearing.toString().padStart(3, '0')}°` : '000°'}
               </Text>
               <Text style={[styles.cardLabel, { color: theme.label }]}>BEARING</Text>
             </View>
 
             <View style={[styles.gridCard, { backgroundColor: theme.cardBg, borderColor: theme.cardBorder }]}>
-              <Text style={[styles.cardValueLarge, { color: theme.value }]}>
+              <Text style={[styles.cardValueLarge, { color: theme.valueColor }]}>
                 {formattedHeading}°
               </Text>
               <Text style={[styles.cardLabel, { color: theme.label }]}>COURSE (COG)</Text>
@@ -928,15 +971,15 @@ export default function CompassScreen() {
           {/* Row 3: HEADING & POSITION */}
           <View style={styles.gridRow}>
             <View style={[styles.gridCard, { backgroundColor: theme.cardBg, borderColor: theme.cardBorder }]}>
-              <Text style={[styles.cardValueLarge, { color: theme.value }]}>
+              <Text style={[styles.cardValueLarge, { color: theme.valueColor }]}>
                 {formattedHeading}°
               </Text>
               <Text style={[styles.cardLabel, { color: theme.label }]}>HEADING</Text>
             </View>
 
             <View style={[styles.gridCard, { backgroundColor: theme.cardBg, borderColor: theme.cardBorder }]}>
-              <Text style={[styles.cardCoordText, { color: theme.value }]}>{currentPosLat}</Text>
-              <Text style={[styles.cardCoordText, { color: theme.value }]}>{currentPosLon}</Text>
+              <Text style={[styles.cardCoordText, { color: theme.valueColor }]}>{currentPosLat}</Text>
+              <Text style={[styles.cardCoordText, { color: theme.valueColor }]}>{currentPosLon}</Text>
               <Text style={[styles.cardLabel, { color: theme.label, marginTop: 4 }]}>POSITION</Text>
             </View>
           </View>
@@ -965,7 +1008,7 @@ export default function CompassScreen() {
                 ) : null}
               </View>
 
-              <Text style={[styles.targetNameText, { color: isNavigating && !!targetName ? '#F59E0B' : theme.value }]} numberOfLines={1}>
+              <Text style={[styles.targetNameText, { color: isNavigating && !!targetName ? '#F59E0B' : theme.valueColor }]} numberOfLines={1}>
                 {targetName || '-- NO TARGET --'}
               </Text>
               <Text style={[styles.cardLabel, { color: theme.label }]}>
@@ -976,15 +1019,15 @@ export default function CompassScreen() {
             <View style={[styles.gridCard, { backgroundColor: theme.cardBg, borderColor: theme.cardBorder }]}>
               {isNavigating && !!targetName ? (
                 <>
-                  <Text style={[styles.cardCoordText, { color: theme.value }]}>
+                  <Text style={[styles.cardCoordText, { color: theme.valueColor }]}>
                     {targetCoords.split(',')[0] || ''}
                   </Text>
-                  <Text style={[styles.cardCoordText, { color: theme.value }]}>
+                  <Text style={[styles.cardCoordText, { color: theme.valueColor }]}>
                     {targetCoords.split(',')[1] || ''}
                   </Text>
                 </>
               ) : (
-                <Text style={[styles.cardValueLarge, { color: theme.value }]}>--</Text>
+                <Text style={[styles.cardValueLarge, { color: theme.valueColor }]}>--</Text>
               )}
               <Text style={[styles.cardLabel, { color: theme.label, marginTop: 4 }]}>TARGET COORDS</Text>
             </View>
@@ -993,14 +1036,14 @@ export default function CompassScreen() {
           {/* Row 5: ETA & TIME */}
           <View style={styles.gridRow}>
             <View style={[styles.gridCard, { backgroundColor: theme.cardBg, borderColor: theme.cardBorder }]}>
-              <Text style={[styles.cardValueLarge, { color: theme.value }]}>
+              <Text style={[styles.cardValueLarge, { color: theme.valueColor }]}>
                 {isNavigating && !!targetName ? etaTime : '--:--'}
               </Text>
               <Text style={[styles.cardLabel, { color: theme.label }]}>ETA</Text>
             </View>
 
             <View style={[styles.gridCard, { backgroundColor: theme.cardBg, borderColor: theme.cardBorder }]}>
-              <Text style={[styles.cardValueLarge, { color: theme.value }]}>
+              <Text style={[styles.cardValueLarge, { color: theme.valueColor }]}>
                 {currentTime}
               </Text>
               <Text style={[styles.cardLabel, { color: theme.label }]}>TIME</Text>
@@ -1010,12 +1053,12 @@ export default function CompassScreen() {
           {/* Row 6: MOON RISE & MOON SET */}
           <View style={styles.gridRow}>
             <View style={[styles.gridCard, { backgroundColor: theme.cardBg, borderColor: theme.cardBorder }]}>
-              <Text style={[styles.cardValueLarge, { color: theme.value }]}>{moonRise}</Text>
+              <Text style={[styles.cardValueLarge, { color: theme.valueColor }]}>{moonRise}</Text>
               <Text style={[styles.cardLabel, { color: theme.label }]}>MOON RISE</Text>
             </View>
 
             <View style={[styles.gridCard, { backgroundColor: theme.cardBg, borderColor: theme.cardBorder }]}>
-              <Text style={[styles.cardValueLarge, { color: theme.value }]}>{moonSet}</Text>
+              <Text style={[styles.cardValueLarge, { color: theme.valueColor }]}>{moonSet}</Text>
               <Text style={[styles.cardLabel, { color: theme.label }]}>MOON SET</Text>
             </View>
           </View>
@@ -1031,13 +1074,13 @@ export default function CompassScreen() {
               <View style={styles.moonGraphic}>
                 <View style={styles.moonSphere} />
               </View>
-              <Text style={[styles.cardLabel, { color: theme.label }]}>MOON PHASE (FULL)</Text>
+              <Text style={[styles.cardLabel, { color: theme.label }]}>MOON PHASE ({moonPhaseShort})</Text>
             </View>
 
             <View style={[styles.gridCard, { backgroundColor: theme.cardBg, borderColor: theme.cardBorder }]}>
               <View style={styles.illuminationRow}>
-                <Text style={[styles.illuminationNumber, { color: theme.value }]}>99</Text>
-                <Text style={[styles.percentSign, { color: theme.value }]}>%</Text>
+                <Text style={[styles.illuminationNumber, { color: theme.valueColor }]}>{moonIllumination}</Text>
+                <Text style={[styles.percentSign, { color: theme.valueColor }]}>%</Text>
               </View>
               <Text style={[styles.cardLabel, { color: theme.label }]}>ILLUMINATION</Text>
             </View>
@@ -1101,6 +1144,22 @@ export default function CompassScreen() {
                   ) : (
                     filteredWaypoints.map((wp) => {
                       const isSelected = isNavigating && targetName === wp.name;
+                      const wpLat = wp.latitude || dmmToDecimal(wp.latDeg, wp.latMin, wp.latDir);
+                      const wpLon = wp.longitude || dmmToDecimal(wp.lonDeg, wp.lonMin, wp.lonDir);
+                      const liveNav = latestCoordsRef.current
+                        ? calculateNavDistanceAndBearing(
+                            latestCoordsRef.current.lat,
+                            latestCoordsRef.current.lon,
+                            wpLat,
+                            wpLon
+                          )
+                        : null;
+                      const dispBearing = liveNav
+                        ? `${liveNav.bearing.toString().padStart(3, '0')}°`
+                        : wp.bearing;
+                      const dispDist = SettingsStore.convertDistanceString(
+                        liveNav ? liveNav.distanceNmi : wp.distance
+                      );
                       return (
                         <TouchableOpacity
                           key={wp.id}
@@ -1124,9 +1183,9 @@ export default function CompassScreen() {
 
                           <View style={styles.modalItemRight}>
                             <View style={styles.modalBearingBadge}>
-                              <Text style={styles.modalBearingText}>{wp.bearing}</Text>
+                              <Text style={styles.modalBearingText}>{dispBearing}</Text>
                             </View>
-                            <Text style={styles.modalDistanceText}>{wp.distance}</Text>
+                            <Text style={styles.modalDistanceText}>{dispDist}</Text>
                           </View>
                         </TouchableOpacity>
                       );

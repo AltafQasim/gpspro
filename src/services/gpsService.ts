@@ -59,8 +59,8 @@ export function calculateNavDistanceAndBearing(
   bearing = ((bearing % 360) + 360) % 360;
 
   return {
-    distanceNmi: dist.toFixed(2) + ' Mi',
-    bearing: Math.round(bearing),
+    distanceNmi: dist.toFixed(2) + ' NM',
+    bearing: Math.round(bearing) % 360,
   };
 }
 
@@ -90,9 +90,19 @@ export class GpsService {
   private static webOrientationHandler: any = null;
   private static ecoMode: boolean = false;
   private static lastTelemetry: LocationTelemetry | null = null;
+  private static lastHeading: number | null = null;
+
+  private static locationListeners = new Set<LocationCallback>();
+  private static headingListeners = new Set<HeadingCallback>();
+  private static posStartPromise: Promise<boolean> | null = null;
+  private static headingStartPromise: Promise<boolean> | null = null;
 
   static getLastTelemetry(): LocationTelemetry | null {
     return this.lastTelemetry;
+  }
+
+  static getLastHeading(): number | null {
+    return this.lastHeading;
   }
 
   static async getCurrentLocationAsync(): Promise<LocationTelemetry | null> {
@@ -150,138 +160,233 @@ export class GpsService {
     }
   }
 
-  // Start Live GPS Location Tracking with Sea Battery Optimization
-  static async startLocationTracking(callback: LocationCallback): Promise<boolean> {
-    this.stopLocationTracking();
+  private static notifyLocationListeners(telemetry: LocationTelemetry) {
+    this.lastTelemetry = telemetry;
+    this.locationListeners.forEach((fn) => {
+      try {
+        fn(telemetry);
+      } catch {
+        // Ignore subscriber errors
+      }
+    });
+  }
 
-    // Balanced accuracy and optimal polling interval saves 50%+ battery out at sea
-    const accuracy = this.ecoMode ? Location.Accuracy.Balanced : Location.Accuracy.High;
-    const timeInterval = this.ecoMode ? 4500 : 2500;
-    const distanceInterval = this.ecoMode ? 5 : 2;
+  private static notifyHeadingListeners(rawH: number) {
+    const normalized = ((rawH % 360) + 360) % 360;
+    this.lastHeading = normalized;
+    this.headingListeners.forEach((fn) => {
+      try {
+        fn(normalized);
+      } catch {
+        // Ignore subscriber errors
+      }
+    });
+  }
 
-    try {
-      this.posSubscription = await Location.watchPositionAsync(
-        {
-          accuracy,
-          timeInterval,
-          distanceInterval,
-        },
-        (loc) => {
-          const lat = loc.coords.latitude;
-          const lon = loc.coords.longitude;
-          const speedKnots =
-            loc.coords.speed !== null && loc.coords.speed >= 0
-              ? parseFloat((loc.coords.speed * 1.94384).toFixed(1))
-              : 0;
+  private static async ensureLocationWatch(): Promise<boolean> {
+    if (this.posSubscription) return true;
+    if (this.posStartPromise) return this.posStartPromise;
 
-          const altitude = loc.coords.altitude !== null ? Math.round(loc.coords.altitude) : undefined;
-          const accuracy = loc.coords.accuracy !== null ? Math.round(loc.coords.accuracy) : undefined;
+    this.posStartPromise = (async () => {
+      // Seed immediately with last known / balanced position so UI never stalls at 0.00
+      if (!this.lastTelemetry && Platform.OS !== 'web') {
+        void Location.getLastKnownPositionAsync()
+          .then((lastLoc) => {
+            if (lastLoc && !this.lastTelemetry && this.locationListeners.size > 0) {
+              const lat = lastLoc.coords.latitude;
+              const lon = lastLoc.coords.longitude;
+              const speedKnots =
+                lastLoc.coords.speed !== null && lastLoc.coords.speed >= 0
+                  ? parseFloat((lastLoc.coords.speed * 1.94384).toFixed(1))
+                  : 0;
+              this.notifyLocationListeners({
+                latitude: lat,
+                longitude: lon,
+                speedKnots,
+                altitude: lastLoc.coords.altitude !== null ? Math.round(lastLoc.coords.altitude) : undefined,
+                accuracy: lastLoc.coords.accuracy !== null ? Math.round(lastLoc.coords.accuracy) : undefined,
+                latFormatted: formatNauticalLat(lat),
+                lonFormatted: formatNauticalLon(lon),
+              });
+            }
+          })
+          .catch(() => undefined);
 
-          const telemetry: LocationTelemetry = {
-            latitude: lat,
-            longitude: lon,
-            speedKnots,
-            altitude,
+        void Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced })
+          .then((curLoc) => {
+            if (curLoc && !this.lastTelemetry && this.locationListeners.size > 0) {
+              const lat = curLoc.coords.latitude;
+              const lon = curLoc.coords.longitude;
+              const speedKnots =
+                curLoc.coords.speed !== null && curLoc.coords.speed >= 0
+                  ? parseFloat((curLoc.coords.speed * 1.94384).toFixed(1))
+                  : 0;
+              this.notifyLocationListeners({
+                latitude: lat,
+                longitude: lon,
+                speedKnots,
+                altitude: curLoc.coords.altitude !== null ? Math.round(curLoc.coords.altitude) : undefined,
+                accuracy: curLoc.coords.accuracy !== null ? Math.round(curLoc.coords.accuracy) : undefined,
+                latFormatted: formatNauticalLat(lat),
+                lonFormatted: formatNauticalLon(lon),
+              });
+            }
+          })
+          .catch(() => undefined);
+      }
+
+      // Balanced accuracy and optimal polling interval saves 50%+ battery out at sea
+      const accuracy = this.ecoMode ? Location.Accuracy.Balanced : Location.Accuracy.High;
+      const timeInterval = this.ecoMode ? 4500 : 2000;
+      const distanceInterval = this.ecoMode ? 5 : 0;
+
+      try {
+        this.posSubscription = await Location.watchPositionAsync(
+          {
             accuracy,
-            latFormatted: formatNauticalLat(lat),
-            lonFormatted: formatNauticalLon(lon),
-          };
-          this.lastTelemetry = telemetry;
-          callback(telemetry);
-        }
-      );
-      return true;
-    } catch {
-      // Web Geolocation Fallback
-      if (Platform.OS === 'web' && typeof navigator !== 'undefined' && navigator.geolocation) {
-        const watchId = navigator.geolocation.watchPosition(
-          (pos) => {
-            const lat = pos.coords.latitude;
-            const lon = pos.coords.longitude;
+            timeInterval,
+            distanceInterval,
+          },
+          (loc) => {
+            if (this.locationListeners.size === 0) return;
+            const lat = loc.coords.latitude;
+            const lon = loc.coords.longitude;
             const speedKnots =
-              pos.coords.speed !== null && pos.coords.speed >= 0
-                ? parseFloat((pos.coords.speed * 1.94384).toFixed(1))
+              loc.coords.speed !== null && loc.coords.speed >= 0
+                ? parseFloat((loc.coords.speed * 1.94384).toFixed(1))
                 : 0;
-            const altitude = pos.coords.altitude !== null ? Math.round(pos.coords.altitude) : undefined;
-            const telemetry: LocationTelemetry = {
+
+            const altitude = loc.coords.altitude !== null ? Math.round(loc.coords.altitude) : undefined;
+            const acc = loc.coords.accuracy !== null ? Math.round(loc.coords.accuracy) : undefined;
+
+            this.notifyLocationListeners({
               latitude: lat,
               longitude: lon,
               speedKnots,
               altitude,
-              accuracy,
+              accuracy: acc,
               latFormatted: formatNauticalLat(lat),
               lonFormatted: formatNauticalLon(lon),
-            };
-            this.lastTelemetry = telemetry;
-            callback(telemetry);
-          },
-          undefined,
-          { enableHighAccuracy: !this.ecoMode }
+            });
+          }
         );
-        this.posSubscription = {
-          remove: () => navigator.geolocation.clearWatch(watchId),
-        } as any;
         return true;
+      } catch {
+        // Web Geolocation Fallback
+        if (Platform.OS === 'web' && typeof navigator !== 'undefined' && navigator.geolocation) {
+          const watchId = navigator.geolocation.watchPosition(
+            (pos) => {
+              if (this.locationListeners.size === 0) return;
+              const lat = pos.coords.latitude;
+              const lon = pos.coords.longitude;
+              const speedKnots =
+                pos.coords.speed !== null && pos.coords.speed >= 0
+                  ? parseFloat((pos.coords.speed * 1.94384).toFixed(1))
+                  : 0;
+              const altitude = pos.coords.altitude !== null ? Math.round(pos.coords.altitude) : undefined;
+              const acc = pos.coords.accuracy !== null ? Math.round(pos.coords.accuracy) : undefined;
+              this.notifyLocationListeners({
+                latitude: lat,
+                longitude: lon,
+                speedKnots,
+                altitude,
+                accuracy: acc,
+                latFormatted: formatNauticalLat(lat),
+                lonFormatted: formatNauticalLon(lon),
+              });
+            },
+            undefined,
+            { enableHighAccuracy: !this.ecoMode }
+          );
+          this.posSubscription = {
+            remove: () => navigator.geolocation.clearWatch(watchId),
+          } as any;
+          return true;
+        }
+        return false;
+      } finally {
+        this.posStartPromise = null;
       }
-      return false;
-    }
+    })();
+
+    return this.posStartPromise;
   }
 
-  // Start Live Mobile Sensor Compass Heading Tracking with Throttle / Deadband
-  static async startHeadingTracking(callback: HeadingCallback): Promise<boolean> {
-    this.stopHeadingTracking();
+  private static async ensureHeadingWatch(): Promise<boolean> {
+    if (this.headingSubscription || this.webOrientationHandler) return true;
+    if (this.headingStartPromise) return this.headingStartPromise;
 
-    let lastHeadingTime = 0;
-    let lastHeadingValue = -999;
-    // 33ms (~30fps) for fluid native compass rotation across all devices
-    const minIntervalMs = this.ecoMode ? 140 : 33;
-    const minAngleDelta = this.ecoMode ? 0.8 : 0.2;
-
-    try {
-      this.headingSubscription = await Location.watchHeadingAsync((headingData) => {
-        // Prefer trueHeading, fallback to magHeading
-        const rawH =
-          headingData.trueHeading >= 0 ? headingData.trueHeading : headingData.magHeading;
-        if (typeof rawH === 'number' && !isNaN(rawH)) {
-          const now = Date.now();
-          // Skip if under minInterval and angle change is negligible
-          if (now - lastHeadingTime < minIntervalMs && Math.abs(rawH - lastHeadingValue) < minAngleDelta) {
-            return;
+    this.headingStartPromise = (async () => {
+      try {
+        this.headingSubscription = await Location.watchHeadingAsync((headingData) => {
+          if (this.headingListeners.size === 0) return;
+          // Prefer trueHeading, fallback to magHeading
+          const rawH =
+            headingData.trueHeading >= 0 ? headingData.trueHeading : headingData.magHeading;
+          if (typeof rawH === 'number' && !isNaN(rawH)) {
+            this.notifyHeadingListeners(rawH);
           }
-          lastHeadingTime = now;
-          lastHeadingValue = rawH;
-          callback(rawH);
-        }
-      });
-      return true;
-    } catch {
-      // Web DeviceOrientation fallback for browser testing
-      if (Platform.OS === 'web' && typeof window !== 'undefined' && 'addEventListener' in window) {
-        this.webOrientationHandler = (e: any) => {
-          let h: number | null = null;
-          if (typeof e.webkitCompassHeading !== 'undefined') {
-            h = e.webkitCompassHeading;
-          } else if (e.alpha !== null && typeof e.alpha !== 'undefined') {
-            h = (360 - e.alpha) % 360;
-          }
-          if (h !== null && !isNaN(h)) {
-            const now = Date.now();
-            if (now - lastHeadingTime < minIntervalMs && Math.abs(h - lastHeadingValue) < minAngleDelta) {
-              return;
-            }
-            lastHeadingTime = now;
-            lastHeadingValue = h;
-            callback(h);
-          }
-        };
-        window.addEventListener('deviceorientation', this.webOrientationHandler, true);
+        });
         return true;
+      } catch {
+        // Web DeviceOrientation fallback for browser testing
+        if (Platform.OS === 'web' && typeof window !== 'undefined' && 'addEventListener' in window) {
+          this.webOrientationHandler = (e: any) => {
+            if (this.headingListeners.size === 0) return;
+            let h: number | null = null;
+            if (typeof e.webkitCompassHeading !== 'undefined') {
+              h = e.webkitCompassHeading;
+            } else if (e.alpha !== null && typeof e.alpha !== 'undefined') {
+              h = (360 - e.alpha) % 360;
+            }
+            if (h !== null && !isNaN(h)) {
+              this.notifyHeadingListeners(h);
+            }
+          };
+          window.addEventListener('deviceorientation', this.webOrientationHandler, true);
+          return true;
+        }
+        return false;
+      } finally {
+        this.headingStartPromise = null;
       }
-      return false;
+    })();
+
+    return this.headingStartPromise;
+  }
+
+  // Start Live GPS Location Tracking (ref-counted multi-subscriber)
+  static async startLocationTracking(callback: LocationCallback): Promise<() => void> {
+    this.locationListeners.add(callback);
+    if (this.lastTelemetry) {
+      callback(this.lastTelemetry);
     }
+    await this.ensureLocationWatch();
+    return () => {
+      this.locationListeners.delete(callback);
+      if (this.locationListeners.size === 0) {
+        this.stopLocationTracking();
+      }
+    };
+  }
+
+  // Start Live Mobile Sensor Compass Heading Tracking (ref-counted multi-subscriber)
+  static async startHeadingTracking(callback: HeadingCallback): Promise<() => void> {
+    this.headingListeners.add(callback);
+    if (this.lastHeading !== null) {
+      callback(this.lastHeading);
+    }
+    await this.ensureHeadingWatch();
+    return () => {
+      this.headingListeners.delete(callback);
+      if (this.headingListeners.size === 0) {
+        this.stopHeadingTracking();
+      }
+    };
   }
 
   static stopLocationTracking() {
+    if (this.locationListeners.size > 0) return;
     if (this.posSubscription) {
       this.posSubscription.remove();
       this.posSubscription = null;
@@ -289,6 +394,7 @@ export class GpsService {
   }
 
   static stopHeadingTracking() {
+    if (this.headingListeners.size > 0) return;
     if (this.headingSubscription) {
       this.headingSubscription.remove();
       this.headingSubscription = null;
